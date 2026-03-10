@@ -1,0 +1,642 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>黄金矿工</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #1a1a2e;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    min-height: 100vh;
+    font-family: 'Arial', sans-serif;
+    overflow: hidden;
+  }
+  #gameContainer {
+    position: relative;
+  }
+  canvas {
+    display: block;
+    border-radius: 8px;
+    box-shadow: 0 0 40px rgba(0,0,0,0.5);
+  }
+  #ui {
+    position: absolute;
+    top: 10px;
+    left: 0;
+    width: 100%;
+    display: flex;
+    justify-content: space-between;
+    padding: 0 20px;
+    pointer-events: none;
+  }
+  #ui div {
+    color: #fff;
+    font-size: 18px;
+    font-weight: bold;
+    text-shadow: 2px 2px 4px rgba(0,0,0,0.7);
+  }
+  #startScreen, #levelScreen, #gameOverScreen {
+    position: absolute;
+    top: 0; left: 0;
+    width: 100%; height: 100%;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    background: rgba(0,0,0,0.75);
+    border-radius: 8px;
+    z-index: 10;
+  }
+  #startScreen h1, #levelScreen h1, #gameOverScreen h1 {
+    color: #f5c542;
+    font-size: 48px;
+    margin-bottom: 20px;
+    text-shadow: 3px 3px 6px rgba(0,0,0,0.8);
+  }
+  #startScreen p, #levelScreen p, #gameOverScreen p {
+    color: #ddd;
+    font-size: 20px;
+    margin-bottom: 30px;
+  }
+  .btn {
+    padding: 14px 40px;
+    font-size: 22px;
+    font-weight: bold;
+    color: #1a1a2e;
+    background: linear-gradient(135deg, #f5c542, #e6a817);
+    border: none;
+    border-radius: 8px;
+    cursor: pointer;
+    pointer-events: all;
+    transition: transform 0.1s;
+    box-shadow: 0 4px 15px rgba(245, 197, 66, 0.4);
+  }
+  .btn:hover { transform: scale(1.05); }
+  .btn:active { transform: scale(0.95); }
+  .hidden { display: none !important; }
+  #scorePopups {
+    position: absolute;
+    top: 0; left: 0;
+    width: 100%; height: 100%;
+    pointer-events: none;
+    z-index: 5;
+  }
+</style>
+</head>
+<body>
+<div id="gameContainer">
+  <canvas id="gameCanvas" width="800" height="600"></canvas>
+  <div id="ui">
+    <div>💰 分数: <span id="scoreDisplay">0</span></div>
+    <div>🎯 目标: <span id="targetDisplay">0</span></div>
+    <div>⏱️ 时间: <span id="timeDisplay">60</span></div>
+    <div>📊 关卡: <span id="levelDisplay">1</span></div>
+  </div>
+  <div id="scorePopups"></div>
+
+  <div id="startScreen">
+    <h1>⛏️ 黄金矿工</h1>
+    <p>点击或按空格键释放钩爪，抓取彩色金块！</p>
+    <p style="font-size:16px; color:#aaa;">红💎 绿💚 蓝💙 黄💛 — 不同颜色不同价值</p>
+    <button class="btn" id="startBtn">开始游戏</button>
+  </div>
+
+  <div id="levelScreen" class="hidden">
+    <h1>🎉 过关！</h1>
+    <p id="levelMsg"></p>
+    <button class="btn" id="nextBtn">下一关</button>
+  </div>
+
+  <div id="gameOverScreen" class="hidden">
+    <h1>游戏结束</h1>
+    <p id="gameOverMsg"></p>
+    <button class="btn" id="restartBtn">重新开始</button>
+  </div>
+</div>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+// UI elements
+const scoreDisplay = document.getElementById('scoreDisplay');
+const targetDisplay = document.getElementById('targetDisplay');
+const timeDisplay = document.getElementById('timeDisplay');
+const levelDisplay = document.getElementById('levelDisplay');
+const startScreen = document.getElementById('startScreen');
+const levelScreen = document.getElementById('levelScreen');
+const gameOverScreen = document.getElementById('gameOverScreen');
+const levelMsg = document.getElementById('levelMsg');
+const gameOverMsg = document.getElementById('gameOverMsg');
+const scorePopups = document.getElementById('scorePopups');
+
+// Game state
+let state = 'start'; // start, playing, retracting, levelComplete, gameOver
+let score = 0;
+let level = 1;
+let timeLeft = 60;
+let target = 500;
+let timer = null;
+
+// Miner
+const miner = { x: 400, y: 70 };
+
+// Hook / Claw
+const hook = {
+  x: 400, y: 90,
+  angle: 0,
+  angleSpeed: 0.025,
+  angleDir: 1,
+  length: 40,
+  maxLength: 550,
+  speed: 0,
+  extending: false,
+  retracting: false,
+  grabbed: null,
+  baseLength: 40,
+};
+
+// Gold colors config
+const GOLD_TYPES = [
+  { color: '#e63946', glow: '#ff6b6b', name: '红', value: 100, minSize: 18, maxSize: 30 },
+  { color: '#2d6a4f', glow: '#52b788', name: '绿', value: 150, minSize: 15, maxSize: 25 },
+  { color: '#1d3557', glow: '#457b9d', name: '蓝', value: 200, minSize: 12, maxSize: 22 },
+  { color: '#e6b800', glow: '#ffd60a', name: '黄', value: 250, minSize: 20, maxSize: 35 },
+];
+
+// Rocks
+const ROCK = { color: '#6b705c', value: 25, minSize: 25, maxSize: 40 };
+
+// Diamonds
+const DIAMOND = { color: '#b8c0ff', glow: '#e0e7ff', value: 500, size: 14 };
+
+let items = [];
+let popups = [];
+
+// Generate items for current level
+function generateItems() {
+  items = [];
+  const numGolds = 8 + level * 2;
+  const numRocks = 3 + level;
+  const numDiamonds = Math.min(level, 4);
+
+  for (let i = 0; i < numGolds; i++) {
+    const type = GOLD_TYPES[Math.floor(Math.random() * GOLD_TYPES.length)];
+    const size = type.minSize + Math.random() * (type.maxSize - type.minSize);
+    items.push({
+      x: 60 + Math.random() * 680,
+      y: 160 + Math.random() * 400,
+      size: size,
+      type: 'gold',
+      color: type.color,
+      glow: type.glow,
+      name: type.name,
+      value: Math.round(type.value * (size / type.minSize)),
+      weight: size / 15,
+    });
+  }
+
+  for (let i = 0; i < numRocks; i++) {
+    const size = ROCK.minSize + Math.random() * (ROCK.maxSize - ROCK.minSize);
+    items.push({
+      x: 60 + Math.random() * 680,
+      y: 160 + Math.random() * 400,
+      size: size,
+      type: 'rock',
+      color: ROCK.color,
+      glow: '#a5a58d',
+      name: '石',
+      value: ROCK.value,
+      weight: size / 10,
+    });
+  }
+
+  for (let i = 0; i < numDiamonds; i++) {
+    items.push({
+      x: 80 + Math.random() * 640,
+      y: 200 + Math.random() * 350,
+      size: DIAMOND.size,
+      type: 'diamond',
+      color: DIAMOND.color,
+      glow: DIAMOND.glow,
+      name: '钻',
+      value: DIAMOND.value + level * 50,
+      weight: 0.5,
+    });
+  }
+
+  // Prevent overlap
+  for (let i = 0; i < items.length; i++) {
+    for (let j = i + 1; j < items.length; j++) {
+      const dx = items[i].x - items[j].x;
+      const dy = items[i].y - items[j].y;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      const minDist = items[i].size + items[j].size + 5;
+      if (dist < minDist) {
+        items[j].x = 60 + Math.random() * 680;
+        items[j].y = 160 + Math.random() * 400;
+      }
+    }
+  }
+}
+
+// Reset hook
+function resetHook() {
+  hook.length = hook.baseLength;
+  hook.extending = false;
+  hook.retracting = false;
+  hook.grabbed = null;
+  hook.speed = 0;
+  state = 'playing';
+}
+
+// Start game
+function startGame() {
+  score = 0;
+  level = 1;
+  target = 500;
+  startLevel();
+  startScreen.classList.add('hidden');
+}
+
+function startLevel() {
+  timeLeft = 60;
+  generateItems();
+  resetHook();
+  state = 'playing';
+  levelDisplay.textContent = level;
+  targetDisplay.textContent = target;
+  scoreDisplay.textContent = score;
+
+  if (timer) clearInterval(timer);
+  timer = setInterval(() => {
+    if (state === 'playing' || state === 'retracting') {
+      timeLeft--;
+      timeDisplay.textContent = timeLeft;
+      if (timeLeft <= 0) {
+        clearInterval(timer);
+        checkLevelEnd();
+      }
+    }
+  }, 1000);
+}
+
+function checkLevelEnd() {
+  if (score >= target) {
+    state = 'levelComplete';
+    levelMsg.textContent = `得分 ${score} / 目标 ${target}，准备进入第 ${level + 1} 关！`;
+    levelScreen.classList.remove('hidden');
+  } else {
+    state = 'gameOver';
+    gameOverMsg.textContent = `最终得分: ${score}，到达第 ${level} 关`;
+    gameOverScreen.classList.remove('hidden');
+  }
+}
+
+function nextLevel() {
+  level++;
+  target = score + 300 + level * 200;
+  levelScreen.classList.add('hidden');
+  startLevel();
+}
+
+function restartGame() {
+  gameOverScreen.classList.add('hidden');
+  score = 0;
+  level = 1;
+  target = 500;
+  startLevel();
+}
+
+// Input
+function fireHook() {
+  if (state === 'playing' && !hook.extending && !hook.retracting) {
+    hook.extending = true;
+    hook.speed = 6;
+    state = 'retracting';
+  }
+}
+
+document.addEventListener('keydown', (e) => {
+  if (e.code === 'Space' || e.code === 'ArrowDown') {
+    e.preventDefault();
+    fireHook();
+  }
+});
+canvas.addEventListener('click', fireHook);
+
+document.getElementById('startBtn').addEventListener('click', startGame);
+document.getElementById('nextBtn').addEventListener('click', nextLevel);
+document.getElementById('restartBtn').addEventListener('click', restartGame);
+
+// Score popup
+function addPopup(x, y, text, color) {
+  popups.push({ x, y, text, color, life: 60, vy: -2 });
+}
+
+// Drawing
+function drawSky() {
+  const grad = ctx.createLinearGradient(0, 0, 0, 130);
+  grad.addColorStop(0, '#87CEEB');
+  grad.addColorStop(1, '#c9e8f7');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 800, 130);
+}
+
+function drawGround() {
+  const grad = ctx.createLinearGradient(0, 130, 0, 600);
+  grad.addColorStop(0, '#8B6914');
+  grad.addColorStop(0.1, '#6B4F1A');
+  grad.addColorStop(0.5, '#4a3728');
+  grad.addColorStop(1, '#2d1f14');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 130, 800, 470);
+
+  // Ground line
+  ctx.strokeStyle = '#5a4020';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(0, 130);
+  ctx.lineTo(800, 130);
+  ctx.stroke();
+}
+
+function drawMiner() {
+  const mx = miner.x;
+  const my = miner.y;
+
+  // Body
+  ctx.fillStyle = '#4a90d9';
+  ctx.fillRect(mx - 12, my - 30, 24, 25);
+
+  // Head
+  ctx.fillStyle = '#fdbcb4';
+  ctx.beginPath();
+  ctx.arc(mx, my - 40, 12, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Hat
+  ctx.fillStyle = '#e6a817';
+  ctx.beginPath();
+  ctx.moveTo(mx - 14, my - 42);
+  ctx.lineTo(mx + 14, my - 42);
+  ctx.lineTo(mx + 8, my - 55);
+  ctx.lineTo(mx - 8, my - 55);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillRect(mx - 16, my - 43, 32, 4);
+
+  // Pulley base
+  ctx.fillStyle = '#555';
+  ctx.fillRect(mx - 8, my - 5, 16, 10);
+  ctx.fillStyle = '#888';
+  ctx.beginPath();
+  ctx.arc(mx, my + 2, 6, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawHook() {
+  const endX = hook.x + Math.sin(hook.angle) * hook.length;
+  const endY = hook.y + Math.cos(hook.angle) * hook.length;
+
+  // Rope
+  ctx.strokeStyle = '#8B7355';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(hook.x, hook.y);
+  ctx.lineTo(endX, endY);
+  ctx.stroke();
+
+  // Claw
+  const clawSize = 10;
+  ctx.strokeStyle = '#666';
+  ctx.lineWidth = 3;
+  ctx.lineCap = 'round';
+
+  // Left claw arm
+  ctx.beginPath();
+  ctx.moveTo(endX, endY);
+  ctx.lineTo(
+    endX + Math.sin(hook.angle - 0.5) * clawSize,
+    endY + Math.cos(hook.angle - 0.5) * clawSize
+  );
+  ctx.stroke();
+
+  // Right claw arm
+  ctx.beginPath();
+  ctx.moveTo(endX, endY);
+  ctx.lineTo(
+    endX + Math.sin(hook.angle + 0.5) * clawSize,
+    endY + Math.cos(hook.angle + 0.5) * clawSize
+  );
+  ctx.stroke();
+
+  // If grabbed item, draw it at hook end
+  if (hook.grabbed) {
+    drawItem(hook.grabbed, endX, endY);
+  }
+}
+
+function drawItem(item, ox, oy) {
+  const x = ox !== undefined ? ox : item.x;
+  const y = oy !== undefined ? oy : item.y;
+
+  if (item.type === 'diamond') {
+    // Diamond shape
+    ctx.save();
+    ctx.shadowColor = item.glow;
+    ctx.shadowBlur = 15;
+    ctx.fillStyle = item.color;
+    ctx.beginPath();
+    ctx.moveTo(x, y - item.size);
+    ctx.lineTo(x + item.size * 0.7, y);
+    ctx.lineTo(x, y + item.size * 0.5);
+    ctx.lineTo(x - item.size * 0.7, y);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
+
+  if (item.type === 'rock') {
+    // Irregular rock
+    ctx.save();
+    ctx.fillStyle = item.color;
+    ctx.beginPath();
+    ctx.moveTo(x - item.size * 0.8, y + item.size * 0.3);
+    ctx.lineTo(x - item.size * 0.5, y - item.size * 0.7);
+    ctx.lineTo(x + item.size * 0.3, y - item.size * 0.8);
+    ctx.lineTo(x + item.size * 0.9, y - item.size * 0.2);
+    ctx.lineTo(x + item.size * 0.6, y + item.size * 0.6);
+    ctx.lineTo(x - item.size * 0.3, y + item.size * 0.7);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#555';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
+
+  // Gold nugget with color
+  ctx.save();
+  ctx.shadowColor = item.glow;
+  ctx.shadowBlur = 12 + Math.sin(Date.now() * 0.003 + item.x) * 5;
+
+  // Main body
+  const grad = ctx.createRadialGradient(x - item.size * 0.2, y - item.size * 0.2, 1, x, y, item.size);
+  grad.addColorStop(0, lightenColor(item.color, 60));
+  grad.addColorStop(0.6, item.color);
+  grad.addColorStop(1, darkenColor(item.color, 40));
+  ctx.fillStyle = grad;
+
+  // Rounded irregular shape
+  ctx.beginPath();
+  ctx.moveTo(x + item.size * 0.8, y);
+  ctx.quadraticCurveTo(x + item.size, y - item.size * 0.6, x + item.size * 0.3, y - item.size * 0.9);
+  ctx.quadraticCurveTo(x - item.size * 0.3, y - item.size, x - item.size * 0.8, y - item.size * 0.4);
+  ctx.quadraticCurveTo(x - item.size, y + item.size * 0.2, x - item.size * 0.5, y + item.size * 0.8);
+  ctx.quadraticCurveTo(x + item.size * 0.2, y + item.size, x + item.size * 0.8, y + item.size * 0.3);
+  ctx.quadraticCurveTo(x + item.size * 1.1, y + item.size * 0.1, x + item.size * 0.8, y);
+  ctx.closePath();
+  ctx.fill();
+
+  // Shine
+  ctx.fillStyle = 'rgba(255,255,255,0.35)';
+  ctx.beginPath();
+  ctx.ellipse(x - item.size * 0.2, y - item.size * 0.3, item.size * 0.25, item.size * 0.15, -0.5, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+}
+
+function lightenColor(hex, amount) {
+  const num = parseInt(hex.slice(1), 16);
+  const r = Math.min(255, (num >> 16) + amount);
+  const g = Math.min(255, ((num >> 8) & 0xff) + amount);
+  const b = Math.min(255, (num & 0xff) + amount);
+  return `rgb(${r},${g},${b})`;
+}
+
+function darkenColor(hex, amount) {
+  const num = parseInt(hex.slice(1), 16);
+  const r = Math.max(0, (num >> 16) - amount);
+  const g = Math.max(0, ((num >> 8) & 0xff) - amount);
+  const b = Math.max(0, (num & 0xff) - amount);
+  return `rgb(${r},${g},${b})`;
+}
+
+function drawPopups() {
+  for (let i = popups.length - 1; i >= 0; i--) {
+    const p = popups[i];
+    p.y += p.vy;
+    p.life--;
+    const alpha = p.life / 60;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = p.color;
+    ctx.font = 'bold 22px Arial';
+    ctx.textAlign = 'center';
+    ctx.shadowColor = 'rgba(0,0,0,0.5)';
+    ctx.shadowBlur = 4;
+    ctx.fillText(p.text, p.x, p.y);
+    ctx.restore();
+    if (p.life <= 0) popups.splice(i, 1);
+  }
+}
+
+// Update
+function update() {
+  if (state === 'start' || state === 'levelComplete' || state === 'gameOver') return;
+
+  // Swing hook
+  if (!hook.extending && !hook.retracting) {
+    hook.angle += hook.angleSpeed * hook.angleDir;
+    if (hook.angle > 1.3) hook.angleDir = -1;
+    if (hook.angle < -1.3) hook.angleDir = 1;
+  }
+
+  // Extend hook
+  if (hook.extending) {
+    hook.length += hook.speed;
+
+    const endX = hook.x + Math.sin(hook.angle) * hook.length;
+    const endY = hook.y + Math.cos(hook.angle) * hook.length;
+
+    // Check boundary
+    if (endX < 0 || endX > 800 || endY > 600 || hook.length > hook.maxLength) {
+      hook.extending = false;
+      hook.retracting = true;
+      hook.speed = 5;
+    }
+
+    // Check collision with items
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      const dx = endX - item.x;
+      const dy = endY - item.y;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      if (dist < item.size + 5) {
+        hook.grabbed = item;
+        items.splice(i, 1);
+        hook.extending = false;
+        hook.retracting = true;
+        hook.speed = Math.max(1.5, 5 - hook.grabbed.weight);
+        break;
+      }
+    }
+  }
+
+  // Retract hook
+  if (hook.retracting) {
+    hook.length -= hook.speed;
+    if (hook.length <= hook.baseLength) {
+      if (hook.grabbed) {
+        const val = hook.grabbed.value;
+        score += val;
+        scoreDisplay.textContent = score;
+        const endX = hook.x + Math.sin(hook.angle) * hook.baseLength;
+        const endY = hook.y + Math.cos(hook.angle) * hook.baseLength;
+        addPopup(endX, endY, `+${val}`, hook.grabbed.glow);
+      }
+      resetHook();
+
+      // Check if all items collected or time up
+      if (items.length === 0) {
+        clearInterval(timer);
+        checkLevelEnd();
+      }
+    }
+  }
+}
+
+// Main loop
+function gameLoop() {
+  ctx.clearRect(0, 0, 800, 600);
+  drawSky();
+  drawGround();
+
+  // Draw items
+  for (const item of items) {
+    drawItem(item);
+  }
+
+  drawMiner();
+  drawHook();
+  drawPopups();
+
+  update();
+  requestAnimationFrame(gameLoop);
+}
+
+gameLoop();
+</script>
+</body>
+</html>
