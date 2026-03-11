@@ -50,7 +50,7 @@ const GX=W/2-(COLS-1)*SP/2;
 const GY=200;
 const CANNON_Y=640;
 const SLOT_Y=710,SLOT_R=20,MAX_SLOTS=7;
-const BUL_SPEED=12;
+const BUL_SPEED=22;
 
 const PAL=[
   {f:'#e63946',g:'#ff6b6b',d:'#a52833',name:'红'},
@@ -74,6 +74,7 @@ let shake=0;
 let matchAnim=null; // {type,timer}
 let discards=0;
 const MAX_DISCARDS=3;
+let obstacles=[]; // {x, y, w, h} blocks in the empty area
 let discardBtn={x:0,y:0,w:0,h:0};
 let missCount=0; // consecutive misses
 const MISS_LIMIT=3; // miss this many times → penalty
@@ -89,6 +90,85 @@ function cTop(r,c){
   return null;
 }
 function rInt(n){return Math.floor(Math.random()*n);}
+
+// ====== AUDIO (Web Audio API) ======
+let audioCtx=null;
+function initAudio(){if(!audioCtx)audioCtx=new(window.AudioContext||window.webkitAudioContext)();}
+function playTone(freq,dur,type,vol){
+  if(!audioCtx)return;
+  const o=audioCtx.createOscillator(),g=audioCtx.createGain();
+  o.type=type||'sine';o.frequency.value=freq;
+  g.gain.setValueAtTime(vol||.15,audioCtx.currentTime);
+  g.gain.exponentialRampToValueAtTime(.001,audioCtx.currentTime+dur);
+  o.connect(g);g.connect(audioCtx.destination);
+  o.start();o.stop(audioCtx.currentTime+dur);
+}
+function sfxShoot(){playTone(520,.12,'triangle',.12);}
+function sfxBounce(){playTone(300,.06,'square',.06);}
+function sfxEliminate(count){
+  // Higher pitch for bigger clusters
+  const base=600+count*80;
+  playTone(base,.18,'sine',.15);
+  setTimeout(()=>playTone(base*1.25,.15,'sine',.1),60);
+}
+function sfxSlotAdd(){playTone(250,.1,'triangle',.08);}
+function sfxSlotMatch(){
+  playTone(700,.12,'sine',.15);
+  setTimeout(()=>playTone(880,.12,'sine',.12),80);
+  setTimeout(()=>playTone(1100,.2,'sine',.1),160);
+}
+function sfxDanger(){playTone(200,.3,'sawtooth',.08);}
+function sfxGameOver(){
+  playTone(300,.2,'sawtooth',.12);
+  setTimeout(()=>playTone(200,.3,'sawtooth',.1),150);
+  setTimeout(()=>playTone(130,.5,'sawtooth',.08),300);
+}
+function sfxLevelComplete(){
+  [523,659,784,1047].forEach((f,i)=>setTimeout(()=>playTone(f,.2,'sine',.12),i*100));
+}
+
+// Background music: simple looping arpeggio
+let bgmInterval=null;
+let bgmRunning=false, bgmIdx=0;
+function startBgm(){
+  stopBgm();bgmRunning=true;bgmIdx=0;bgmStep();
+}
+function bgmStep(){
+  if(!bgmRunning||gs!=='play'||!audioCtx)return;
+  const danger=slots.length/MAX_SLOTS; // 0 to 1
+
+  // Notes shift from peaceful to tense
+  const peaceful=[262,330,392,523,392,330];
+  const tense=[220,262,330,220,294,220,349,220];
+  const notes=danger>=.7?tense:peaceful;
+  const freq=notes[bgmIdx%notes.length];
+
+  // Volume: louder when dangerous
+  const vol=.03+danger*.06;
+  // Pitch shift up with danger
+  const pitch=freq*(1+danger*.25);
+  // Tone type: sine(calm) → square(tense)
+  const type=danger>=.7?'square':danger>=.4?'triangle':'sine';
+  // Duration: shorter notes when tense
+  const dur=danger>=.5?.15:.25;
+
+  playTone(pitch,dur,type,vol);
+
+  // Add dissonant undertone when very dangerous
+  if(danger>=.6){
+    playTone(pitch*.75,dur*.8,'sawtooth',vol*.3);
+  }
+  // Heartbeat-like bass at critical levels
+  if(danger>=.8&&bgmIdx%2===0){
+    playTone(80,.15,'sine',vol*.8);
+  }
+
+  bgmIdx++;
+  // Tempo: 500ms(calm) → 180ms(critical)
+  const tempo=Math.max(180,500-danger*350);
+  bgmInterval=setTimeout(bgmStep,tempo);
+}
+function stopBgm(){bgmRunning=false;if(bgmInterval){clearTimeout(bgmInterval);bgmInterval=null;}}
 
 // ====== GRID ======
 function initGrid(){
@@ -121,6 +201,28 @@ function initGrid(){
     for(let l=0;l<layers-1;l++)if(cl[l]>=0&&Math.random()<.3)rv[l]=true;
     grid[r][c]={types:cl,reveal:rv};
   }}
+  genObstacles();
+}
+
+function genObstacles(){
+  obstacles=[];
+  // Place obstacles in the empty zone between grid bottom and cannon
+  const gridBottom=GY+(ROWS-1)*SP+CR+20;
+  const zoneTop=gridBottom+20;
+  const zoneBottom=CANNON_Y-60;
+  const zoneH=zoneBottom-zoneTop;
+  if(zoneH<60)return;
+  // Number of obstacles scales with level
+  const count=Math.min(1+lv,5);
+  for(let i=0;i<count;i++){
+    const w=30+rInt(40); // 30-70px wide
+    const h=12+rInt(10); // 12-22px tall
+    const x=60+rInt(W-120-w);
+    const y=zoneTop+rInt(zoneH-h);
+    // Don't overlap cannon center
+    if(Math.abs(x+w/2-W/2)<40&&y>zoneBottom-50)continue;
+    obstacles.push({x,y,w,h});
+  }
 }
 
 function pickColor(){
@@ -156,7 +258,7 @@ function shoot(){
   // Only allow shooting upward
   if(a>-0.15)return;
   bul={x:W/2,y:CANNON_Y,vx:Math.cos(a)*BUL_SPEED,vy:Math.sin(a)*BUL_SPEED,col:cur,age:0};
-  roll();
+  sfxShoot();roll();
 }
 
 function updBullet(){
@@ -176,11 +278,30 @@ function updBullet(){
   const S=4;
   for(let s=0;s<S;s++){
     b.x+=b.vx/S; b.y+=b.vy/S;
-    // Wall bounce: left, right, AND top
-    if(b.x<CR){b.x=2*CR-b.x;b.vx=-b.vx;}
-    if(b.x>W-CR){b.x=2*(W-CR)-b.x;b.vx=-b.vx;}
-    if(b.y<CR){b.y=2*CR-b.y;b.vy=-b.vy;}
-    // Off screen (safety, shouldn't happen with top bounce) — missed!
+    // Wall bounce: left, right, top
+    if(b.x<CR){b.x=2*CR-b.x;b.vx=-b.vx;sfxBounce();}
+    if(b.x>W-CR){b.x=2*(W-CR)-b.x;b.vx=-b.vx;sfxBounce();}
+    if(b.y<CR){b.y=2*CR-b.y;b.vy=-b.vy;sfxBounce();}
+    // Bottom wrap: exit bottom → appear from top (keep x and velocity)
+    if(b.y>CANNON_Y+CR){b.y=CR;}
+    // Obstacle bounce
+    for(const ob of obstacles){
+      if(b.x>ob.x-6&&b.x<ob.x+ob.w+6&&b.y>ob.y-6&&b.y<ob.y+ob.h+6){
+        // Determine which side was hit
+        const fromLeft=b.x-ob.x, fromRight=ob.x+ob.w-b.x;
+        const fromTop=b.y-ob.y, fromBottom=ob.y+ob.h-b.y;
+        const minX=Math.min(Math.abs(fromLeft),Math.abs(fromRight));
+        const minY=Math.min(Math.abs(fromTop),Math.abs(fromBottom));
+        if(minX<minY){b.vx=-b.vx;b.x+=b.vx/S*2;}
+        else{b.vy=-b.vy;b.y+=b.vy/S*2;}
+        sfxBounce();
+        // Spark particles
+        for(let j=0;j<3;j++){const a=Math.random()*6.28;
+          parts.push({x:b.x,y:b.y,vx:Math.cos(a)*2,vy:Math.sin(a)*2,life:10,col:'rgba(255,255,255,.5)',sz:1.5});}
+        break;
+      }
+    }
+    // Off screen (safety) — missed!
     if(b.y<-50||b.x<-50||b.x>W+50){
       missCount++;
       combo=0;
@@ -260,6 +381,7 @@ function doHit(r,c,top,bulCol){
     cx/=cluster.length;cy/=cluster.length;
     const pts=10*combo*cluster.length;
     sc+=pts;shake=3+Math.min(cluster.length*2,12);
+    sfxEliminate(cluster.length);
     const label=cluster.length>=2?`✨ ${cluster.length}连消! +${pts}`:`✨ 消除! +${pts}`;
     pops.push({x:cx,y:cy,t:label,col:PAL[bulCol].g,life:60,vy:-1.5});
 
@@ -270,6 +392,7 @@ function doHit(r,c,top,bulCol){
     grid[r][c].types[top.l]=-1;mLeft--;
     slots.push(top.t);
     slots.push(bulCol);
+    sfxSlotAdd();if(slots.length>=5)sfxDanger();
     pops.push({x:p.x,y:p.y,t:'→ 进槽×2!',col:'rgba(255,255,255,.6)',life:40,vy:-1});
     for(let j=0;j<6;j++){const a=Math.random()*6.28;
       parts.push({x:p.x,y:p.y,vx:Math.cos(a)*2,vy:Math.sin(a)*2,life:15,col:'rgba(255,255,255,.3)',sz:2});}
@@ -281,18 +404,19 @@ function doHit(r,c,top,bulCol){
 
 // ====== SLOTS ======
 function checkSlotMatch(){
-  // Find any color with 3+ in slots
+  // Step 1: check if slot is full FIRST → game over immediately
+  if(slots.length>=MAX_SLOTS){
+    setTimeout(()=>{if(gs==='play'&&slots.length>=MAX_SLOTS&&!matchAnim)doGameOver();},500);
+    return;
+  }
+  // Step 2: not full → check if any 3-of-a-kind to eliminate
   const counts={};
   for(const s of slots)counts[s]=(counts[s]||0)+1;
   let matchType=-1;
   for(const[col,cnt]of Object.entries(counts)){if(cnt>=3){matchType=Number(col);break;}}
   if(matchType>=0){
     matchAnim={type:matchType,timer:16};
-  } else if(slots.length>=MAX_SLOTS){
-    // Delay to give player a brief chance to use discard button
-    setTimeout(()=>{if(gs==='play'&&slots.length>=MAX_SLOTS&&!matchAnim)doGameOver();},500);
   } else {
-    // No match, not full — but grid might be empty now
     checkLevelDone();
   }
 }
@@ -306,6 +430,7 @@ function doMatchSlot(){
   }
   const val=20+combo*5;
   sc+=val;shake=4;
+  sfxSlotMatch();
   pops.push({x:W/2,y:SLOT_Y-30,t:`💎 三消! +${val}`,col:PAL[type].g,life:55,vy:-1.5});
   for(let j=0;j<12;j++){const a=Math.random()*6.28;
     parts.push({x:W/2,y:SLOT_Y,vx:Math.cos(a)*3,vy:Math.sin(a)*3-2,life:25+Math.random()*12,col:PAL[type].g,sz:2+Math.random()*3});}
@@ -352,6 +477,7 @@ function useDiscard(){
 }
 
 function doLevelComplete(perfect){
+  sfxLevelComplete();
   const bonus=20*lv+(perfect?50:0);
   sc+=bonus;shake=6;
   pops.push({x:W/2,y:H/2-40,t:`🎉 第${lv}关${perfect?'完美':''}通关! +${bonus}`,col:'#ffd60a',life:80,vy:-1});
@@ -359,11 +485,11 @@ function doLevelComplete(perfect){
     parts.push({x:W/2,y:H/2,vx:Math.cos(a)*4,vy:Math.sin(a)*4-2,life:40+Math.random()*20,
       col:PAL[rInt(PAL.length)].g,sz:3+Math.random()*4});}
   lv++;
-  setTimeout(()=>{if(gs==='play'){initGrid();nxt=pickColor();roll();}},1200);
+  setTimeout(()=>{if(gs==='play'){initGrid();nxt=pickColor();roll();startBgm();}},1200);
 }
 
 function doGameOver(){
-  gs='over';
+  gs='over';stopBgm();sfxGameOver();
   showOv('收集槽满了!',`得分: ${sc}\n到达第 ${lv} 关\n\n提示: 优先射同色消除!\n异色命中占双槽位，谨慎!`,'重新开始');
 }
 
@@ -373,6 +499,7 @@ function startGame(){
   initGrid();
   nxt=pickColor();roll();
   pops=[];parts=[];shake=0;gs='play';
+  initAudio();startBgm();
 }
 
 // ====== UPDATE ======
@@ -530,6 +657,31 @@ function drawCannon(){
   }
 }
 
+function drawObstacles(){
+  for(const ob of obstacles){
+    // Shadow
+    ctx.fillStyle='rgba(0,0,0,.3)';
+    rRect(ob.x+2,ob.y+2,ob.w,ob.h,4);ctx.fill();
+    // Body
+    const g=ctx.createLinearGradient(ob.x,ob.y,ob.x,ob.y+ob.h);
+    g.addColorStop(0,'#6b6b7b');g.addColorStop(.5,'#555565');g.addColorStop(1,'#45454f');
+    ctx.fillStyle=g;
+    rRect(ob.x,ob.y,ob.w,ob.h,4);ctx.fill();
+    // Top highlight
+    ctx.fillStyle='rgba(255,255,255,.1)';
+    rRect(ob.x+2,ob.y+1,ob.w-4,ob.h/3,2);ctx.fill();
+    // Border
+    ctx.strokeStyle='rgba(255,255,255,.08)';ctx.lineWidth=1;
+    rRect(ob.x,ob.y,ob.w,ob.h,4);ctx.stroke();
+    // Texture lines
+    ctx.strokeStyle='rgba(255,255,255,.04)';ctx.lineWidth=.5;
+    for(let i=1;i<3;i++){
+      const ly=ob.y+ob.h*i/3;
+      ctx.beginPath();ctx.moveTo(ob.x+3,ly);ctx.lineTo(ob.x+ob.w-3,ly);ctx.stroke();
+    }
+  }
+}
+
 function drawAimLine(){
   if(bul||gs!=='play')return;
   ctx.save();ctx.setLineDash([4,5]);ctx.strokeStyle='rgba(255,255,255,.12)';ctx.lineWidth=1.5;
@@ -540,6 +692,18 @@ function drawAimLine(){
     if(px<CR){px=2*CR-px;dvx=-dvx;}
     if(px>W-CR){px=2*(W-CR)-px;dvx=-dvx;}
     if(py<CR){py=2*CR-py;dvy=-dvy;}
+    // Bottom wrap in aim line
+    if(py>CANNON_Y+CR){py=CR;ctx.stroke();ctx.beginPath();ctx.moveTo(px,py);}
+    // Obstacle bounce in aim line
+    for(const ob of obstacles){
+      if(px>ob.x-4&&px<ob.x+ob.w+4&&py>ob.y-4&&py<ob.y+ob.h+4){
+        const fl=Math.abs(px-ob.x),fr=Math.abs(ob.x+ob.w-px);
+        const ft=Math.abs(py-ob.y),fb=Math.abs(ob.y+ob.h-py);
+        if(Math.min(fl,fr)<Math.min(ft,fb)){dvx=-dvx;px+=dvx*8;}
+        else{dvy=-dvy;py+=dvy*8;}
+        break;
+      }
+    }
     if(py>CANNON_Y)break;
     ctx.lineTo(px,py);
   }
@@ -685,7 +849,7 @@ function draw(){
   ctx.save();
   if(shake>0)ctx.translate((Math.random()-.5)*shake,(Math.random()-.5)*shake);
   drawBg();
-  if(gs!=='menu'){drawGrid();drawAimLine();drawCannon();drawBullet();drawSlots();drawUI();}
+  if(gs!=='menu'){drawGrid();drawObstacles();drawAimLine();drawCannon();drawBullet();drawSlots();drawUI();}
   drawParts();drawPops();
   ctx.restore();
 }
