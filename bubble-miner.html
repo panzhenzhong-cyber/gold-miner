@@ -7,7 +7,7 @@
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   body {
-    background: #1a1a2e;
+    background: #87CEEB;
     display: flex; justify-content: center; align-items: center;
     min-height: 100vh; font-family: Arial, sans-serif;
     overflow: hidden; user-select: none;
@@ -41,7 +41,7 @@
     <div class="t" id="ovT">矿工向地下发射彩色矿石
 3个同色相连即可采掘消除！
 💎 收集黄金，集满可释放技能</div>
-    <div class="t2">🔴 红 · 🟢 绿 · 🔵 蓝 · 🟡 黄<br>鼠标瞄准 · 点击发射 · 轻松挖矿<br><br>💥炸弹 ❄️冻结 🎨变色 ⚡闪电<br>集满3个同色黄金 → 按 1~4 或点击使用</div>
+    <div class="t2">🔴 红 · 🟢 绿 · 🔵 蓝 · 🟠 橙<br>鼠标瞄准 · 点击发射 · 轻松挖矿<br><br>💥炸弹 ❄️冻结 🎨变色 ⚡闪电<br>集满3个同色黄金 → 按 1~4 或点击使用</div>
     <button class="btn" id="btn">开始挖矿</button>
   </div>
 </div>
@@ -62,13 +62,20 @@ const PAL = [
   { f:'#e63946', g:'#ff6b6b', d:'#a52833', name:'红' },
   { f:'#2d9e5f', g:'#52b788', d:'#1a6b3c', name:'绿' },
   { f:'#3a7bd5', g:'#6fa8f5', d:'#1d4e8f', name:'蓝' },
-  { f:'#e6b800', g:'#ffd60a', d:'#9e7e00', name:'黄' },
+  { f:'#e87d20', g:'#f5a623', d:'#b85c10', name:'橙' },
 ];
 
 const ITEM_NONE = 0, ITEM_GOLD = 1, ITEM_ROCK = 2;
 
 // Encouraging messages
 const COMBO_MSG = ['不错!','很棒!','太强了!','超级连击!','无敌!'];
+
+// Cloud animation state
+let clouds = [
+  {x:50,y:30,r:24,spd:0.15},{x:170,y:55,r:18,spd:0.22},{x:310,y:20,r:21,spd:0.12},
+  {x:420,y:45,r:15,spd:0.18},{x:250,y:70,r:16,spd:0.25},{x:100,y:65,r:13,spd:0.2},
+  {x:380,y:15,r:19,spd:0.14},{x:60,y:80,r:11,spd:0.28},
+];
 
 // ============================================================
 //  STATE
@@ -316,10 +323,13 @@ function updateBul() {
   if(!bul) return;
   const b=bul; b.age++;
   if(b.age>400){bul=null;return;}
-  const S=6,sx=b.vx/S,sy=b.vy/S;
-  for(let s=0;s<S;s++){
+  let sx=b.vx/6,sy=b.vy/6;
+  for(let s=0;s<6;s++){
     b.x+=sx;b.y+=sy;
-    if(b.x<R){b.x=R;b.vx*=-1;} if(b.x>W-R){b.x=W-R;b.vx*=-1;}
+    // Reflect off left wall: mirror overshoot, flip vx & sx
+    if(b.x<R){ b.x=2*R-b.x; b.vx=-b.vx; sx=-sx; }
+    // Reflect off right wall
+    if(b.x>W-R){ b.x=2*(W-R)-b.x; b.vx=-b.vx; sx=-sx; }
     if(b.y>=H-R){b.y=H-R;land(b);return;}
 
     // Check collision with PULLING bubbles first
@@ -527,7 +537,7 @@ function doLevelComplete() {
   shake=6;
   document.getElementById('ovStars').textContent = starStr;
   showOv(`🎉 第 ${lv} 关通过!`,
-    `得分: ${sc} / 目标: ${target}\n最高连击: ${maxCmb}\n背包: 🔴${bag.red} 🟢${bag.green} 🔵${bag.blue} 🟡${bag.yellow}`,
+    `得分: ${sc} / 目标: ${target}\n最高连击: ${maxCmb}\n背包: 🔴${bag.red} 🟢${bag.green} 🔵${bag.blue} 🟠${bag.yellow}`,
     '下一关');
 }
 
@@ -537,7 +547,7 @@ function checkOver() {
       state='over';
       document.getElementById('ovStars').textContent = sc>=levelGoal.score?'⭐☆☆':'☆☆☆';
       showOv('矿层到顶了!',
-        `得分: ${sc} / 目标: ${levelGoal.score}\n${sc>=levelGoal.score?'目标已达成，但矿层溢出了!':'未达到目标分数'}\n背包: 🔴${bag.red} 🟢${bag.green} 🔵${bag.blue} 🟡${bag.yellow}`,
+        `得分: ${sc} / 目标: ${levelGoal.score}\n${sc>=levelGoal.score?'目标已达成，但矿层溢出了!':'未达到目标分数'}\n背包: 🔴${bag.red} 🟢${bag.green} 🔵${bag.blue} 🟠${bag.yellow}`,
         '重试本关');
       return true;
     }
@@ -573,7 +583,7 @@ const SKILL_INFO=[
   {key:'1',name:'炸弹',icon:'💥',col:'#ff6b6b',colRGB:[255,100,100],bagKey:'red'},
   {key:'2',name:'冻结',icon:'❄️',col:'#52b788',colRGB:[80,180,120],bagKey:'green'},
   {key:'3',name:'变色',icon:'🎨',col:'#6fa8f5',colRGB:[100,150,240],bagKey:'blue'},
-  {key:'4',name:'闪电',icon:'⚡',col:'#ffd60a',colRGB:[230,190,0],bagKey:'yellow'},
+  {key:'4',name:'闪电',icon:'⚡',col:'#f5a623',colRGB:[245,166,35],bagKey:'yellow'},
 ];
 
 function canUseSkill(i){return bag[SKILL_NAMES[i]]>=SKILL_COST&&state==='play';}
@@ -634,20 +644,37 @@ function doBomb(br,bc) {
 function lighten(hex,a){const n=parseInt(hex.slice(1),16);return`rgb(${Math.min(255,(n>>16)+a)},${Math.min(255,((n>>8)&0xff)+a)},${Math.min(255,(n&0xff)+a)})`;}
 
 function drawBg() {
-  // Warm sky
-  const sg=ctx.createLinearGradient(0,0,0,GROUND);
-  sg.addColorStop(0,'#6ba3d6'); sg.addColorStop(1,'#a8d8ea');
-  ctx.fillStyle=sg; ctx.fillRect(0,0,W,GROUND);
-  // Fluffy clouds
-  ctx.fillStyle='rgba(255,255,255,0.5)';
-  [[50,30,24],[170,50,18],[310,22,21],[420,40,15]].forEach(([x,y,r])=>{
-    ctx.beginPath();ctx.arc(x,y,r,0,7);ctx.arc(x+r*.7,y-r*.3,r*.65,0,7);ctx.arc(x+r*1.1,y,r*.5,0,7);ctx.fill();});
-  // Warm earth
-  const gg=ctx.createLinearGradient(0,GROUND,0,H);
-  gg.addColorStop(0,'#a0784c'); gg.addColorStop(.05,'#7a5c3a');
-  gg.addColorStop(.3,'#5a4230'); gg.addColorStop(1,'#3a2a1c');
-  ctx.fillStyle=gg; ctx.fillRect(0,GROUND,W,H-GROUND);
-  ctx.strokeStyle='#6b5030'; ctx.lineWidth=3;
+  // Full sky gradient
+  const sg=ctx.createLinearGradient(0,0,0,H);
+  sg.addColorStop(0,'#87CEEB'); sg.addColorStop(0.15,'#a8d8ea');
+  sg.addColorStop(0.5,'#c8e6f5'); sg.addColorStop(1,'#e8f4fd');
+  ctx.fillStyle=sg; ctx.fillRect(0,0,W,H);
+
+  // Animate and draw fluffy clouds
+  for(const cl of clouds){
+    cl.x+=cl.spd;
+    if(cl.x>W+cl.r*2) cl.x=-cl.r*3;
+    const cx=cl.x, cy=cl.y, r=cl.r;
+    ctx.fillStyle='rgba(255,255,255,0.55)';
+    ctx.beginPath();
+    ctx.arc(cx,cy,r,0,7); ctx.arc(cx+r*.7,cy-r*.35,r*.65,0,7);
+    ctx.arc(cx+r*1.2,cy-r*.1,r*.55,0,7); ctx.arc(cx-r*.4,cy-r*.15,r*.45,0,7);
+    ctx.fill();
+    ctx.fillStyle='rgba(255,255,255,0.3)';
+    ctx.beginPath();ctx.arc(cx+r*.2,cy+r*.15,r*.7,0,7);ctx.fill();
+  }
+
+  // Also draw clouds in the mine area (lighter, further back)
+  const bgClouds=[[80,200,30],[220,350,25],[370,280,22],[140,500,28],[400,450,20],[50,620,24],[300,650,26],[450,550,18]];
+  for(const[x,y,r]of bgClouds){
+    const ox=(Date.now()*0.008+x)%((W+r*4))-r*2;
+    ctx.fillStyle='rgba(255,255,255,0.15)';
+    ctx.beginPath();ctx.arc(ox,y,r,0,7);ctx.arc(ox+r*.6,y-r*.25,r*.55,0,7);ctx.arc(ox+r,y,r*.45,0,7);ctx.fill();
+  }
+
+  // Ground line (soft grass)
+  ctx.fillStyle='rgba(144,200,100,0.25)';ctx.fillRect(0,GROUND-2,W,6);
+  ctx.strokeStyle='rgba(120,180,80,0.3)'; ctx.lineWidth=2;
   ctx.beginPath();ctx.moveTo(0,GROUND);ctx.lineTo(W,GROUND);ctx.stroke();
 }
 
@@ -661,19 +688,52 @@ function drawBub(x,y,ci,rr,item) {
   ctx.shadowBlur=0; ctx.fillStyle='rgba(255,255,255,0.28)';
   ctx.beginPath();ctx.ellipse(x-rr*.25,y-rr*.3,rr*.32,rr*.16,-0.4,0,7);ctx.fill();
   ctx.restore();
+  // Kawaii face (only if bubble is big enough and no item covering face)
+  if(rr>=R*.7 && item!==ITEM_GOLD && item!==ITEM_ROCK){
+    const es=rr*.18; // eye size
+    // Eyes - white base
+    ctx.fillStyle='#fff';
+    ctx.beginPath();ctx.ellipse(x-rr*.22,y-rr*.08,es*1.3,es*1.5,0,0,7);ctx.fill();
+    ctx.beginPath();ctx.ellipse(x+rr*.22,y-rr*.08,es*1.3,es*1.5,0,0,7);ctx.fill();
+    // Pupils - look slightly down-center
+    ctx.fillStyle='#222';
+    ctx.beginPath();ctx.arc(x-rr*.2,y-rr*.04,es*.7,0,7);ctx.fill();
+    ctx.beginPath();ctx.arc(x+rr*.24,y-rr*.04,es*.7,0,7);ctx.fill();
+    // Eye sparkle
+    ctx.fillStyle='#fff';
+    ctx.beginPath();ctx.arc(x-rr*.23,y-rr*.1,es*.3,0,7);ctx.fill();
+    ctx.beginPath();ctx.arc(x+rr*.21,y-rr*.1,es*.3,0,7);ctx.fill();
+    // Cute blush
+    ctx.fillStyle='rgba(255,150,150,0.3)';
+    ctx.beginPath();ctx.ellipse(x-rr*.38,y+rr*.12,es*1.1,es*.6,0,0,7);ctx.fill();
+    ctx.beginPath();ctx.ellipse(x+rr*.38,y+rr*.12,es*1.1,es*.6,0,0,7);ctx.fill();
+    // Smile
+    ctx.strokeStyle='#222';ctx.lineWidth=Math.max(1,rr*.06);ctx.lineCap='round';
+    ctx.beginPath();ctx.arc(x,y+rr*.12,rr*.2,0.15,Math.PI-0.15);ctx.stroke();
+  }
   if(item===ITEM_GOLD) drawGold(x,y,rr*.45);
   else if(item===ITEM_ROCK) drawRock(x,y,rr*.4);
 }
 
 function drawGold(x,y,s) {
-  ctx.save(); ctx.shadowColor='#ffd60a'; ctx.shadowBlur=4;
-  const g=ctx.createRadialGradient(x-s*.2,y-s*.2,s*.1,x,y,s);
-  g.addColorStop(0,'#fff7a0');g.addColorStop(.4,'#ffd60a');g.addColorStop(1,'#b8860b');
-  ctx.fillStyle=g; ctx.beginPath();
-  ctx.moveTo(x+s*.7,y);ctx.quadraticCurveTo(x+s*.8,y-s*.6,x+s*.2,y-s*.7);
-  ctx.quadraticCurveTo(x-s*.5,y-s*.6,x-s*.7,y-s*.1);ctx.quadraticCurveTo(x-s*.6,y+s*.5,x-s*.1,y+s*.6);
-  ctx.quadraticCurveTo(x+s*.4,y+s*.7,x+s*.7,y);ctx.closePath();ctx.fill();
-  ctx.fillStyle='rgba(255,255,255,0.5)';ctx.beginPath();ctx.ellipse(x-s*.15,y-s*.2,s*.2,s*.1,-0.5,0,7);ctx.fill();
+  ctx.save(); ctx.shadowColor='#ffe066'; ctx.shadowBlur=6;
+  // Diamond/gem shape - more distinct from bubble color
+  const g=ctx.createRadialGradient(x-s*.15,y-s*.15,s*.05,x,y,s*.8);
+  g.addColorStop(0,'#fffde0');g.addColorStop(.3,'#ffe066');g.addColorStop(.7,'#ffd700');g.addColorStop(1,'#cc9900');
+  ctx.fillStyle=g;
+  // Draw a gem/diamond shape
+  ctx.beginPath();
+  ctx.moveTo(x,y-s*.7); ctx.lineTo(x+s*.6,y-s*.15); ctx.lineTo(x+s*.4,y+s*.55);
+  ctx.lineTo(x-s*.4,y+s*.55); ctx.lineTo(x-s*.6,y-s*.15); ctx.closePath();
+  ctx.fill();
+  // Dark outline for visibility
+  ctx.strokeStyle='#996600'; ctx.lineWidth=1.2; ctx.stroke();
+  // Inner highlight
+  ctx.fillStyle='rgba(255,255,255,0.55)';
+  ctx.beginPath();ctx.moveTo(x-s*.3,y-s*.12);ctx.lineTo(x,y-s*.55);ctx.lineTo(x+s*.3,y-s*.12);ctx.closePath();ctx.fill();
+  // Sparkle
+  ctx.fillStyle='#fff';
+  ctx.beginPath();ctx.arc(x+s*.25,y-s*.3,s*.12,0,7);ctx.fill();
   ctx.restore();
 }
 
@@ -724,8 +784,14 @@ function drawAim() {
   ctx.setLineDash([5,6]);ctx.strokeStyle='rgba(255,255,255,0.18)';ctx.lineWidth=1.5;
   ctx.beginPath();ctx.moveTo(W/2,GROUND+5);
   let px=W/2,py=GROUND+5,dvx=Math.cos(aim),dvy=Math.sin(aim);
-  for(let i=0;i<50;i++){px+=dvx*6;py+=dvy*6;if(px<R||px>W-R)dvx*=-1;if(py>H||py<GROUND)break;
-    px=Math.max(R,Math.min(W-R,px));ctx.lineTo(px,py);}
+  for(let i=0;i<50;i++){
+    px+=dvx*6;py+=dvy*6;
+    if(py>H||py<GROUND)break;
+    // Mirror overshoot on wall reflection (angle in = angle out)
+    if(px<R){ px=2*R-px; dvx=-dvx; }
+    if(px>W-R){ px=2*(W-R)-px; dvx=-dvx; }
+    ctx.lineTo(px,py);
+  }
   ctx.stroke();ctx.setLineDash([]);
 }
 
