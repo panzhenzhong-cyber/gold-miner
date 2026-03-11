@@ -24,7 +24,7 @@
 </head>
 <body>
 <div id="box">
-  <canvas id="c" width="480" height="760"></canvas>
+  <canvas id="c" width="800" height="760"></canvas>
   <div id="ov">
     <h1 id="ovH">🫧 射击翻牌</h1>
     <div class="t" id="ovT">瞄准射击上方的泡泡牌堆!
@@ -40,15 +40,15 @@
 </div>
 <script>
 const cv=document.getElementById('c'),ctx=cv.getContext('2d');
-const W=480,H=760;
+const W=800,H=760;
 
 // ====== CONSTANTS ======
 const COLS=5,ROWS=4;
 const CR=26; // cell bubble radius
 const SP=60; // cell spacing
 const GX=W/2-(COLS-1)*SP/2;
-const GY=110;
-const CANNON_Y=600;
+const GY=200;
+const CANNON_Y=640;
 const SLOT_Y=710,SLOT_R=20,MAX_SLOTS=7;
 const BUL_SPEED=12;
 
@@ -155,22 +155,33 @@ function shoot(){
   const a=Math.atan2(dy,dx);
   // Only allow shooting upward
   if(a>-0.15)return;
-  bul={x:W/2,y:CANNON_Y,vx:Math.cos(a)*BUL_SPEED,vy:Math.sin(a)*BUL_SPEED,col:cur};
+  bul={x:W/2,y:CANNON_Y,vx:Math.cos(a)*BUL_SPEED,vy:Math.sin(a)*BUL_SPEED,col:cur,age:0};
   roll();
 }
 
 function updBullet(){
   if(!bul||matchAnim)return;
   const b=bul;
+  b.age++;
+  // Timeout: if bullet bounces too long, treat as miss
+  if(b.age>200){
+    missCount++;combo=0;
+    if(missCount>=MISS_LIMIT){missCount=0;slots.push(b.col);shake=3;
+      pops.push({x:W/2,y:CANNON_Y-40,t:`⚠️ 连续空射${MISS_LIMIT}次! 入槽惩罚`,col:'#ff6b6b',life:55,vy:-1.5});
+      checkSlotMatch();
+    } else {pops.push({x:W/2,y:CANNON_Y-60,t:`空射 ${missCount}/${MISS_LIMIT}`,col:'rgba(255,255,255,.4)',life:35,vy:-1});}
+    bul=null;return;
+  }
   // Sub-stepping
   const S=4;
   for(let s=0;s<S;s++){
     b.x+=b.vx/S; b.y+=b.vy/S;
-    // Wall bounce
+    // Wall bounce: left, right, AND top
     if(b.x<CR){b.x=2*CR-b.x;b.vx=-b.vx;}
     if(b.x>W-CR){b.x=2*(W-CR)-b.x;b.vx=-b.vx;}
-    // Off top — missed!
-    if(b.y<-20){
+    if(b.y<CR){b.y=2*CR-b.y;b.vy=-b.vy;}
+    // Off screen (safety, shouldn't happen with top bounce) — missed!
+    if(b.y<-50||b.x<-50||b.x>W+50){
       missCount++;
       combo=0;
       if(missCount>=MISS_LIMIT){
@@ -524,11 +535,12 @@ function drawAimLine(){
   ctx.save();ctx.setLineDash([4,5]);ctx.strokeStyle='rgba(255,255,255,.12)';ctx.lineWidth=1.5;
   ctx.beginPath();ctx.moveTo(W/2,CANNON_Y);
   let px=W/2,py=CANNON_Y,dvx=Math.cos(aim),dvy=Math.sin(aim);
-  for(let i=0;i<45;i++){
+  for(let i=0;i<60;i++){
     px+=dvx*6;py+=dvy*6;
     if(px<CR){px=2*CR-px;dvx=-dvx;}
     if(px>W-CR){px=2*(W-CR)-px;dvx=-dvx;}
-    if(py<0)break;
+    if(py<CR){py=2*CR-py;dvy=-dvy;}
+    if(py>CANNON_Y)break;
     ctx.lineTo(px,py);
   }
   ctx.stroke();ctx.setLineDash([]);ctx.restore();
