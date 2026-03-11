@@ -1,0 +1,1110 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>弹射泡泡跳</title>
+<style>
+  *{margin:0;padding:0;box-sizing:border-box}
+  body{background:#87CEEB;display:flex;justify-content:center;align-items:center;
+    min-height:100vh;font-family:Arial,sans-serif;overflow:hidden;user-select:none}
+  #box{position:relative}
+  canvas{display:block;border-radius:12px;box-shadow:0 0 40px rgba(0,0,0,.3)}
+  #ov{position:absolute;top:0;left:0;width:100%;height:100%;
+    display:flex;flex-direction:column;justify-content:center;align-items:center;
+    background:rgba(0,0,0,.75);border-radius:12px;z-index:10}
+  #ov.off{display:none}
+  #ov h1{color:#f5c542;font-size:34px;margin-bottom:10px;text-shadow:2px 2px 6px #000}
+  #ov .t{color:#ddd;font-size:14px;margin-bottom:14px;text-align:center;line-height:1.9;white-space:pre-line}
+  .btn{padding:14px 44px;font-size:20px;font-weight:bold;color:#1a1a2e;
+    background:linear-gradient(135deg,#f5c542,#e6a817);border:none;border-radius:10px;
+    cursor:pointer;box-shadow:0 4px 14px rgba(245,197,66,.4);margin-top:8px}
+  .btn:hover{transform:scale(1.05)}
+</style>
+</head>
+<body>
+<div id="box">
+  <canvas id="c" width="480" height="760"></canvas>
+  <div id="ov">
+    <h1 id="ovH">🫧 弹射泡泡跳</h1>
+    <div class="t" id="ovT">长按蓄力 · 松手跳跃 · 空中射击!
+跳到泡泡柱上，颜色匹配即可消除
+飞行途中点击发射泡泡，提前改造平台!
+🌈彩虹=万能 · ⭐星星=双倍 · 💀骷髅=陷阱
+🔴 红 · 🟢 绿 · 🔵 蓝 · 🟠 橙</div>
+    <button class="btn" id="btn">开始游戏</button>
+  </div>
+</div>
+<script>
+const cv=document.getElementById('c'),ctx=cv.getContext('2d');
+const W=480,H=760;
+
+// ====== CONSTANTS ======
+const BASE_Y=590;
+const BR=18,BD=36;
+const GRAVITY=0.38;
+const MAX_POW=100;
+const CHG_SPD=0.8; // slower charge = easier to control
+const PR=15; // player radius
+const LAND_HW=BD*.7+14; // wider landing tolerance (magnetic snap)
+const MAGNET=BD*1.2; // magnetic pull-in range
+
+const PAL=[
+  {f:'#e63946',g:'#ff6b6b',d:'#a52833',name:'红'},
+  {f:'#2d9e5f',g:'#52b788',d:'#1a6b3c',name:'绿'},
+  {f:'#3a7bd5',g:'#6fa8f5',d:'#1d4e8f',name:'蓝'},
+  {f:'#e87d20',g:'#f5a623',d:'#b85c10',name:'橙'},
+];
+const CMSG=['不错!','厉害!','太强了!','完美连击!','无敌!'];
+
+// ====== STATE ======
+let plats=[],pl={},camX=0;
+let sc=0,combo=0,best=0,jumps=0;
+let streak=0; // consecutive safe landings
+let gs='menu'; // menu|play|over
+let pops=[],parts=[];
+let shake=0;
+let lastJumpTime=0;
+// Air shooting
+let mx=W/2,my=H/2; // mouse/touch position
+let airShots=[]; // bullets fired while jumping
+let ammo=0; // shots available per jump
+const MAX_AMMO=3;
+const SHOT_SPEED=10;
+
+// Clouds
+let clouds=[];
+for(let i=0;i<14;i++) clouds.push({x:Math.random()*900-200,y:8+Math.random()*140,r:13+Math.random()*22,spd:.05+Math.random()*.18});
+
+// ====== HELPERS ======
+function lighten(hex,a){const n=parseInt(hex.slice(1),16);return`rgb(${Math.min(255,(n>>16)+a)},${Math.min(255,((n>>8)&0xff)+a)},${Math.min(255,(n&0xff)+a)})`;}
+function rRect(x,y,w,h,r){ctx.beginPath();ctx.moveTo(x+r,y);ctx.lineTo(x+w-r,y);ctx.quadraticCurveTo(x+w,y,x+w,y+r);ctx.lineTo(x+w,y+h-r);ctx.quadraticCurveTo(x+w,y+h,x+w-r,y+h);ctx.lineTo(x+r,y+h);ctx.quadraticCurveTo(x,y+h,x,y+h-r);ctx.lineTo(x,y+r);ctx.quadraticCurveTo(x,y,x+r,y);ctx.closePath();}
+function pTop(p){return BASE_Y-p.bubs.length*BD;}
+function rand(a,b){return a+Math.random()*(b-a);}
+function rInt(n){return Math.floor(Math.random()*n);}
+
+// ====== PLATFORM GEN ======
+function genPlat(px,idx){
+  const diff=Math.min(idx*1.2,40);
+  const gap=65+Math.random()*(35+diff); // tighter gaps so skipping is viable
+  const cnt=3+Math.floor(Math.random()*2); // 3-4
+  const bubs=[];
+  for(let i=0;i<cnt;i++) bubs.push(rInt(4));
+  // Special platform types (appear after first platform)
+  let special=null;
+  if(idx>0){
+    const r=Math.random();
+    if(r<.12) special='rainbow';     // 12% always matches
+    else if(r<.25) special='star';   // 13% 2x score
+    else if(r<.40) special='skull';  // 15% trap
+  }
+  return {x:px+gap,bubs,special};
+}
+
+// ====== INIT ======
+function initGame(){
+  plats=[{x:120,bubs:[0,1,2,3],special:null}];
+  for(let i=0;i<10;i++) plats.push(genPlat(plats[plats.length-1].x,i));
+  pl={x:120,y:pTop(plats[0]),vx:0,vy:0,pi:0,
+    col:rInt(4),nxt:rInt(4),nxt2:rInt(4),
+    st:'idle',pow:0,sq:0,lt:0,shield:false};
+  camX=pl.x-130; sc=0;combo=0;jumps=0;streak=0;lastJumpTime=Date.now();
+  pops=[];parts=[];airShots=[];floats=[];shake=0; gs='play';
+  spawnFloats();
+}
+
+// ====== CHARGE & JUMP ======
+function startChg(){
+  if(pl.st!=='idle'||gs!=='play')return;
+  pl.st='charging';pl.pow=0;
+}
+function relJump(){
+  if(pl.st!=='charging')return;
+  if(pl.pow<5){pl.st='idle';pl.pow=0;pl.sq=0;return;}
+  const p=pl.pow;
+  pl.vx=1.8+p*.042;
+  pl.vy=-(7.5+p*.035);
+  pl.st='jumping';pl.sq=0;jumps++;
+  pl.jumpStartX=pl.x; pl.chargeTime=p;
+  ammo=MAX_AMMO; airShots=[];
+  for(let i=0;i<8;i++){const a=Math.PI*.5+(Math.random()-.5)*1.2;
+    parts.push({x:pl.x,y:pl.y,vx:Math.cos(a)*1.5,vy:-Math.random()*2.5,
+      life:18+Math.random()*10,col:'rgba(255,255,255,.5)',sz:2+Math.random()*3});}
+}
+
+// ====== FLOATING COLLECTIBLES ======
+let floats=[]; // floating items between platforms
+const FLOAT_TYPES=['coin','ammo','shield'];
+
+function spawnFloats(){
+  floats=[];
+  for(let i=1;i<plats.length-1;i++){
+    const p1=plats[i],p2=plats[i+1];
+    if(!p1||!p2)continue;
+    const midX=(p1.x+p2.x)/2;
+    const cnt=Math.random()<.6?1:Math.random()<.5?2:0;
+    for(let j=0;j<cnt;j++){
+      const fx=midX+(Math.random()-.5)*40;
+      const fy=BASE_Y-100-Math.random()*180;
+      const type=FLOAT_TYPES[Math.floor(Math.random()*FLOAT_TYPES.length)];
+      const col=rInt(4);
+      floats.push({x:fx,y:fy,baseY:fy,type,col,alive:true,t:Math.random()*6.28});
+    }
+  }
+}
+
+function updFloats(){
+  for(const f of floats){
+    if(!f.alive)continue;
+    f.t+=.04;
+    f.y=f.baseY+Math.sin(f.t)*8; // gentle float
+  }
+}
+
+// ====== AIR SHOOTING ======
+function fireAirShot(targetX,targetY){
+  if(pl.st!=='jumping'||ammo<=0)return;
+  ammo--;
+  const dx=targetX+camX-pl.x, dy=targetY-pl.y;
+  const len=Math.hypot(dx,dy)||1;
+  const vx=dx/len*SHOT_SPEED, vy=dy/len*SHOT_SPEED;
+  airShots.push({x:pl.x,y:pl.y,vx,vy,col:pl.col,life:60});
+  for(let i=0;i<5;i++){const a=Math.atan2(vy,vx)+(Math.random()-.5)*.8;
+    parts.push({x:pl.x,y:pl.y,vx:Math.cos(a)*2,vy:Math.sin(a)*2,life:10+Math.random()*8,col:PAL[pl.col].g,sz:2+Math.random()*2});}
+}
+
+function updAirShots(){
+  for(let i=airShots.length-1;i>=0;i--){
+    const s=airShots[i];
+    s.x+=s.vx; s.y+=s.vy; s.life--;
+    if(Math.random()<.6)
+      parts.push({x:s.x,y:s.y,vx:(Math.random()-.5)*.5,vy:(Math.random()-.5)*.5,
+        life:8+Math.random()*5,col:PAL[s.col].g+'88',sz:1.5+Math.random()*1.5});
+    if(s.life<=0||s.x-camX<-50||s.x-camX>W+50||s.y<-50||s.y>H+50){airShots.splice(i,1);continue;}
+
+    let hit=false;
+
+    // ---- Hit floating collectibles ----
+    for(const f of floats){
+      if(!f.alive)continue;
+      if(Math.hypot(s.x-f.x,s.y-f.y)<20){
+        hit=true; f.alive=false;
+        if(f.type==='coin'){
+          const bonus=f.col===s.col?8:4; // same color coin = double!
+          sc+=bonus;
+          pops.push({x:f.x,y:f.y,t:`💰+${bonus}`,col:'#ffd60a',life:45,vy:-1.5});
+        } else if(f.type==='ammo'){
+          ammo=Math.min(ammo+2,MAX_AMMO+2);
+          pops.push({x:f.x,y:f.y,t:'🔫+2弹药!',col:'#6fa8f5',life:45,vy:-1.5});
+        } else if(f.type==='shield'){
+          pl.shield=true;
+          pops.push({x:f.x,y:f.y,t:'🛡️护盾!',col:'#52b788',life:45,vy:-1.5});
+        }
+        for(let m=0;m<10;m++){const a=Math.random()*6.28;
+          parts.push({x:f.x,y:f.y,vx:Math.cos(a)*3,vy:Math.sin(a)*3-2,
+            life:20+Math.random()*10,col:'#ffd60a',sz:2+Math.random()*3});}
+        shake=2;
+        break;
+      }
+    }
+    if(hit){airShots.splice(i,1);continue;}
+
+    // ---- Hit platform top bubble → PAINT it your color ----
+    for(let j=0;j<plats.length;j++){
+      const pt=plats[j];
+      if(!pt.bubs.length)continue;
+      // Only check top bubble (the one that matters)
+      const topIdx=pt.bubs.length-1;
+      const by=BASE_Y-(topIdx+1)*BD+BR;
+      if(Math.hypot(s.x-pt.x,s.y-by)<BR+8){
+        hit=true;
+        const oldCol=pt.bubs[topIdx];
+
+        if(pt.special==='skull'){
+          // Destroy skull trap
+          pt.special=null;
+          sc+=5;
+          pops.push({x:pt.x,y:by,t:'💥 陷阱解除! +5',col:'#ffd60a',life:55,vy:-1.5});
+          for(let m=0;m<12;m++){const a=Math.random()*6.28;
+            parts.push({x:pt.x,y:by,vx:Math.cos(a)*4,vy:Math.sin(a)*3-2,
+              life:20+Math.random()*10,col:'#ff6b6b',sz:3+Math.random()*3});}
+          shake=5;
+        } else if(oldCol===s.col){
+          // Already same color → pop it for bonus
+          pt.bubs.pop();
+          sc+=5;
+          pops.push({x:pt.x,y:by,t:'🎯 空中消除! +5',col:PAL[oldCol].g,life:50,vy:-1.5});
+          for(let m=0;m<10;m++){const a=Math.random()*6.28;
+            parts.push({x:pt.x,y:by,vx:Math.cos(a)*4,vy:Math.sin(a)*3-2,
+              life:20+Math.random()*12,col:PAL[oldCol].g,sz:2+Math.random()*3});}
+          shake=4;
+        } else {
+          // Different color → PAINT it to your color!
+          pt.bubs[topIdx]=s.col;
+          pops.push({x:pt.x,y:by,t:`🎨 染成${PAL[s.col].name}色!`,col:PAL[s.col].g,life:50,vy:-1.5});
+          // Color transition particles
+          for(let m=0;m<8;m++){const a=Math.random()*6.28;
+            parts.push({x:pt.x,y:by,vx:Math.cos(a)*2,vy:Math.sin(a)*2-1,
+              life:18+Math.random()*10,col:PAL[s.col].g,sz:2+Math.random()*3});}
+          shake=2;
+        }
+        break;
+      }
+    }
+    if(hit) airShots.splice(i,1);
+  }
+}
+
+// ====== HELPERS: color match check ======
+function topMatches(pt,col){
+  if(!pt.bubs.length)return false;
+  if(pt.special==='rainbow')return true;
+  return pt.bubs[pt.bubs.length-1]===col;
+}
+
+// ====== LANDING ======
+function doLand(idx){
+  const pt=plats[idx];
+  const skipped=idx-pl.pi-1; // how many platforms skipped
+  pl.pi=idx;
+  pl.x+=(pt.x-pl.x)*.3;
+  pl.y=pTop(pt);
+  pl.vx=0;pl.vy=0;
+  pl.st='landing';pl.lt=12;pl.sq=.8;
+  streak++;
+
+  // ---- Handle SKULL trap ----
+  if(pt.special==='skull'){
+    if(pl.shield){
+      // Shield absorbs the trap!
+      pl.shield=false;
+      pt.special=null;
+      pops.push({x:pt.x,y:pl.y-30,t:'🛡️ 护盾挡住了陷阱!',col:'#52b788',life:60,vy:-1.5});
+      for(let j=0;j<10;j++){const a=Math.random()*6.28;
+        parts.push({x:pt.x,y:pl.y,vx:Math.cos(a)*3,vy:Math.sin(a)*3-2,life:20,col:'#52b788',sz:3+Math.random()*3});}
+      shake=3;
+    } else {
+      const penalty=5+combo*2;
+      sc-=penalty;
+      combo=0;
+      shake=8;
+      pt.special=null;
+      pops.push({x:pt.x,y:pl.y-30,t:`💀 陷阱! -${penalty}`,col:'#ff4444',life:65,vy:-1.5});
+      pops.push({x:pt.x,y:pl.y-12,t:'连击中断!',col:'rgba(255,100,100,.7)',life:45,vy:-1});
+      for(let j=0;j<12;j++){const a=Math.random()*6.28;
+        parts.push({x:pt.x,y:pl.y,vx:Math.cos(a)*4,vy:Math.sin(a)*3-2,life:25,col:'#ff4444',sz:3+Math.random()*3});}
+    }
+    pl.col=pl.nxt;pl.nxt=pl.nxt2;pl.nxt2=rInt(4);
+    while(plats.length<idx+10) plats.push(genPlat(plats[plats.length-1].x,plats.length));
+    spawnFloats();
+    while(pl.pi>5){plats.shift();pl.pi--;}
+    for(let i=0;i<5;i++) parts.push({x:pl.x+(Math.random()-.5)*20,y:pl.y,vx:(Math.random()-.5)*2,vy:-Math.random()*3,life:12,col:'rgba(255,255,255,.4)',sz:2+Math.random()*2});
+    return;
+  }
+
+  // ---- Star multiplier ----
+  let starMult=1;
+  if(pt.special==='star'){starMult=2;pt.special=null;}
+
+  // ---- Combo multiplier ----
+  const comboMult = 1 + combo * 0.3;
+
+  let base = 1;
+  let popY = pl.y;
+  let scoreParts = [];
+
+  // ---- Skip bonus (strategic: skipping a platform) ----
+  let skipBonus=0;
+  if(skipped>=1){skipBonus=4*skipped;scoreParts.push(`⏭跳过${skipped}个+${skipBonus}`);}
+
+  // ---- Jump distance bonus ----
+  const dist = Math.abs(pl.x - (pl.jumpStartX||pl.x));
+  let distBonus = 0;
+  if(dist > 160) { distBonus = 5; scoreParts.push('🚀远飞+5'); }
+  else if(dist > 110) { distBonus = 2; scoreParts.push('🦘远跳+2'); }
+
+  // ---- Perfect landing bonus ----
+  let perfectBonus = 0;
+  if(Math.abs(pl.x-pt.x)<5){
+    perfectBonus = 3;
+    scoreParts.push('✨完美+3');
+    for(let j=0;j<10;j++){const a=Math.random()*6.28;
+      parts.push({x:pt.x,y:pl.y,vx:Math.cos(a)*3,vy:Math.sin(a)*3-2,life:30,col:'#ffd60a',sz:2+Math.random()*3});}
+  }
+
+  // ---- Tempo bonus ----
+  let tempoBonus = 0;
+  const now = Date.now();
+  const elapsed = now - lastJumpTime;
+  lastJumpTime = now;
+  if(elapsed < 2000 && jumps > 1) { tempoBonus = 3; scoreParts.push('⚡速度+3'); }
+  else if(elapsed < 3500 && jumps > 1) { tempoBonus = 1; scoreParts.push('⚡节奏+1'); }
+
+  // ---- Streak bonus ----
+  let streakBonus = 0;
+  if(streak > 0 && streak % 5 === 0) {
+    streakBonus = streak;
+    scoreParts.push(`🏃${streak}连续+${streak}`);
+    for(let j=0;j<15;j++){const a=Math.random()*6.28;
+      parts.push({x:pt.x,y:pl.y-20,vx:Math.cos(a)*3,vy:Math.sin(a)*3-3,life:35,col:'#ff6b6b',sz:2+Math.random()*3});}
+  }
+
+  // ---- Color match: chain-eliminate ----
+  let matchBonus = 0;
+  let popCount = 0;
+  const isRainbow = pt.special==='rainbow';
+  const tc = pt.bubs[pt.bubs.length-1];
+  const matched = isRainbow || tc===pl.col;
+
+  if(matched && pt.bubs.length>0){
+    if(isRainbow){
+      // Rainbow: pop ALL top consecutive same-color (whatever the top color is)
+      const rainCol=pt.bubs[pt.bubs.length-1];
+      while(pt.bubs.length>0&&pt.bubs[pt.bubs.length-1]===rainCol){pt.bubs.pop();popCount++;}
+      pt.special=null;
+      scoreParts.push('🌈彩虹!');
+    } else {
+      while(pt.bubs.length>0&&pt.bubs[pt.bubs.length-1]===pl.col){pt.bubs.pop();popCount++;}
+    }
+    combo++;
+    matchBonus = (3 + Math.min(combo, 8)) * popCount;
+
+    for(let k=0;k<popCount;k++){
+      const py=BASE_Y-(pt.bubs.length+k+1)*BD+BR;
+      for(let j=0;j<8;j++){const a=Math.random()*6.28;
+        parts.push({x:pt.x,y:py,vx:Math.cos(a)*4,vy:Math.sin(a)*3-3,
+          life:25+Math.random()*15,col:PAL[tc].g,sz:3+Math.random()*4});}
+    }
+
+    if(popCount>=2) scoreParts.push(`💎x${popCount}连消`);
+    else scoreParts.push('💎消除');
+
+    // Full clear bonus
+    if(pt.bubs.length === 0){
+      const clearBonus = 10 + popCount * 5;
+      matchBonus += clearBonus;
+      scoreParts.push(`🌟全清+${clearBonus}`);
+      shake = 10;
+      for(let j=0;j<25;j++){const a=Math.random()*6.28;
+        parts.push({x:pt.x,y:pl.y,vx:Math.cos(a)*5,vy:Math.sin(a)*5-4,
+          life:35+Math.random()*20,col:PAL[tc].g,sz:3+Math.random()*5});}
+    } else {
+      shake = 3 + popCount * 2;
+    }
+    if(pt.bubs.length > 0) pl.y = pTop(pt);
+  } else {
+    if(combo>=2) pops.push({x:pt.x,y:pl.y-20,t:`${combo}连击中断`,col:'rgba(255,255,255,.5)',life:40,vy:-1});
+    combo = 0;
+  }
+
+  // ---- Star: double all ----
+  if(starMult>1) scoreParts.push('⭐双倍!');
+
+  // ---- Calculate total ----
+  const rawTotal = base + distBonus + perfectBonus + tempoBonus + streakBonus + matchBonus + skipBonus;
+  const total = Math.floor(rawTotal * comboMult * starMult);
+  sc += total;
+
+  // ---- Display ----
+  const comboTxt = comboMult > 1 ? ` (${comboMult.toFixed(1)}x)` : '';
+  const starTxt = starMult > 1 ? ' ⭐x2' : '';
+  const mainTxt = `+${total}${comboTxt}${starTxt}`;
+  const mainCol = matchBonus > 0 ? PAL[tc].g : (starMult>1?'#ffd60a':(perfectBonus > 0 ? '#ffd60a' : '#fff'));
+  pops.push({x:pt.x, y:popY-25, t:mainTxt, col:mainCol, life:65, vy:-1.5});
+
+  if(scoreParts.length > 0){
+    pops.push({x:pt.x, y:popY-8, t:scoreParts.join(' '), col:'rgba(255,255,255,.7)', life:55, vy:-1.2});
+  }
+  if(combo >= 2){
+    const msg = CMSG[Math.min(combo-2,CMSG.length-1)];
+    pops.push({x:pt.x, y:popY-42, t:`🔥${combo}连击! ${msg}`, col:'#ffd60a', life:50, vy:-1.8});
+  }
+
+  // ---- Rotate color queue (3 colors) ----
+  pl.col=pl.nxt; pl.nxt=pl.nxt2; pl.nxt2=rInt(4);
+
+  // Gen more platforms
+  while(plats.length<idx+10) plats.push(genPlat(plats[plats.length-1].x,plats.length));
+  spawnFloats(); // refresh floating collectibles
+
+  // Cleanup old
+  while(pl.pi>5){plats.shift();pl.pi--;}
+
+  // Landing dust
+  for(let i=0;i<5;i++)
+    parts.push({x:pl.x+(Math.random()-.5)*20,y:pl.y,vx:(Math.random()-.5)*2,vy:-Math.random()*3,
+      life:12+Math.random()*8,col:'rgba(255,255,255,.4)',sz:2+Math.random()*2});
+}
+
+function doOver(){
+  gs='over';
+  if(sc>best)best=sc;
+  showOv('游戏结束',`得分: ${sc}\n最高记录: ${best}\n连续着陆: ${streak}\n${combo>=2?'最终连击: '+combo+'\n':''}跳跃次数: ${jumps}`,'再来一次');
+  streak=0;
+}
+
+// ====== UPDATE ======
+function updPlayer(){
+  if(pl.st==='charging'){
+    pl.pow=Math.min(MAX_POW,pl.pow+CHG_SPD);
+    pl.sq=pl.pow/MAX_POW;
+    return;
+  }
+  if(pl.st==='landing'){
+    pl.lt--;pl.sq=Math.max(0,pl.lt/12*.6);
+    if(pl.lt<=0){pl.st='idle';pl.sq=0;}
+    return;
+  }
+  if(pl.st!=='jumping')return;
+
+  // Sub-step physics
+  const S=3;
+  for(let s=0;s<S;s++){
+    pl.vy+=GRAVITY/S;
+    pl.x+=pl.vx/S;
+    pl.y+=pl.vy/S;
+
+    if(pl.vy>0){
+      for(let i=pl.pi+1;i<plats.length;i++){
+        const pt=plats[i];
+        if(!pt.bubs.length)continue;
+        const top=pTop(pt);
+        // Wide vertical window
+        if(pl.y>=top-4&&pl.y<=top+BD*.6){
+          const dx=Math.abs(pl.x-pt.x);
+          if(dx<=LAND_HW){
+            // Direct landing
+            doLand(i);return;
+          } else if(dx<=MAGNET&&pl.y>=top-2){
+            // Magnetic snap: pull player onto platform
+            pl.x+=(pt.x-pl.x)*.5;
+            doLand(i);return;
+          }
+        }
+      }
+    }
+    if(pl.y>H+50){doOver();return;}
+  }
+
+  // Trail
+  if(Math.random()<.45)
+    parts.push({x:pl.x+(Math.random()-.5)*6,y:pl.y+(Math.random()-.5)*6,
+      vx:(Math.random()-.5)*.3,vy:Math.random()*.3,
+      life:12+Math.random()*8,col:PAL[pl.col].g+'88',sz:1.5+Math.random()*2});
+}
+
+function updParts(){
+  for(let i=parts.length-1;i>=0;i--){
+    const p=parts[i];p.x+=p.vx;p.y+=p.vy;p.vy+=.06;p.life--;
+    if(p.life<=0)parts.splice(i,1);
+  }
+}
+function updPops(){
+  for(let i=pops.length-1;i>=0;i--){pops[i].y+=pops[i].vy;pops[i].life--;if(pops[i].life<=0)pops.splice(i,1);}
+}
+
+function update(){
+  if(gs!=='play')return;
+  updPlayer();updAirShots();updFloats();updParts();updPops();
+  if(shake>0)shake--;
+  const tx=pl.x-140;
+  camX+=(tx-camX)*.07;
+}
+
+// ====== DRAWING ======
+function drawBg(){
+  const sg=ctx.createLinearGradient(0,0,0,H);
+  sg.addColorStop(0,'#87CEEB');sg.addColorStop(.4,'#a8d8ea');
+  sg.addColorStop(.7,'#c8e6f5');sg.addColorStop(1,'#ddf0fc');
+  ctx.fillStyle=sg;ctx.fillRect(0,0,W,H);
+
+  for(const cl of clouds){
+    cl.x+=cl.spd;if(cl.x>900)cl.x=-cl.r*3;
+    const sx=cl.x-camX*.12,r=cl.r;
+    ctx.fillStyle='rgba(255,255,255,.45)';
+    ctx.beginPath();
+    ctx.arc(sx,cl.y,r,0,7);ctx.arc(sx+r*.7,cl.y-r*.3,r*.6,0,7);
+    ctx.arc(sx+r*1.1,cl.y,r*.5,0,7);ctx.arc(sx-r*.35,cl.y-r*.1,r*.4,0,7);
+    ctx.fill();
+  }
+
+  // Distant hills
+  ctx.fillStyle='rgba(100,180,80,.15)';
+  ctx.beginPath();ctx.moveTo(0,H);
+  for(let x=0;x<=W;x+=40){const h=20+Math.sin((x+camX*.05)*.02)*15+Math.sin((x+camX*.05)*.007)*25;ctx.lineTo(x,H-h);}
+  ctx.lineTo(W,H);ctx.fill();
+}
+
+function drawBub(x,y,ci,r,face){
+  const c=PAL[ci];
+  ctx.save();
+  ctx.shadowColor=c.g;ctx.shadowBlur=6;
+  const g=ctx.createRadialGradient(x-r*.25,y-r*.25,r*.1,x,y,r);
+  g.addColorStop(0,lighten(c.f,60));g.addColorStop(.5,c.f);g.addColorStop(1,c.d);
+  ctx.fillStyle=g;ctx.beginPath();ctx.arc(x,y,r-1,0,7);ctx.fill();
+  ctx.shadowBlur=0;
+  ctx.fillStyle='rgba(255,255,255,.25)';
+  ctx.beginPath();ctx.ellipse(x-r*.25,y-r*.3,r*.3,r*.15,-.4,0,7);ctx.fill();
+  ctx.restore();
+  if(face&&r>=14){
+    const e=r*.16;
+    ctx.fillStyle='#fff';
+    ctx.beginPath();ctx.ellipse(x-r*.22,y-r*.08,e*1.2,e*1.4,0,0,7);ctx.fill();
+    ctx.beginPath();ctx.ellipse(x+r*.22,y-r*.08,e*1.2,e*1.4,0,0,7);ctx.fill();
+    ctx.fillStyle='#222';
+    ctx.beginPath();ctx.arc(x-r*.2,y-r*.04,e*.65,0,7);ctx.fill();
+    ctx.beginPath();ctx.arc(x+r*.24,y-r*.04,e*.65,0,7);ctx.fill();
+    ctx.fillStyle='#fff';
+    ctx.beginPath();ctx.arc(x-r*.23,y-r*.1,e*.25,0,7);ctx.fill();
+    ctx.beginPath();ctx.arc(x+r*.21,y-r*.1,e*.25,0,7);ctx.fill();
+    ctx.fillStyle='rgba(255,150,150,.25)';
+    ctx.beginPath();ctx.ellipse(x-r*.36,y+r*.12,e,e*.5,0,0,7);ctx.fill();
+    ctx.beginPath();ctx.ellipse(x+r*.36,y+r*.12,e,e*.5,0,0,7);ctx.fill();
+    ctx.strokeStyle='#222';ctx.lineWidth=Math.max(1,r*.05);ctx.lineCap='round';
+    ctx.beginPath();ctx.arc(x,y+r*.12,r*.18,.2,Math.PI-.2);ctx.stroke();
+  }
+}
+
+function drawPlats(){
+  if(gs==='menu')return;
+  for(let i=0;i<plats.length;i++){
+    const pt=plats[i];
+    if(!pt.bubs.length)continue;
+    const sx=pt.x-camX;
+    if(sx<-BD*2||sx>W+BD*2)continue;
+
+    // Cloud base
+    ctx.fillStyle='rgba(255,255,255,.7)';
+    ctx.beginPath();
+    ctx.arc(sx,BASE_Y+4,BD*.7,0,7);
+    ctx.arc(sx-BD*.4,BASE_Y+6,BD*.45,0,7);
+    ctx.arc(sx+BD*.4,BASE_Y+6,BD*.45,0,7);
+    ctx.fill();
+    ctx.fillStyle='rgba(255,255,255,.4)';
+    ctx.beginPath();ctx.arc(sx,BASE_Y+10,BD*.5,0,7);ctx.fill();
+
+    // Bubble column
+    for(let j=0;j<pt.bubs.length;j++){
+      const by=BASE_Y-(j+1)*BD+BR;
+      drawBub(sx,by,pt.bubs[j],BR,true);
+    }
+
+    // Top bubble glow
+    const topY=BASE_Y-pt.bubs.length*BD+BR;
+    const tc=pt.bubs[pt.bubs.length-1];
+    ctx.save();ctx.strokeStyle=PAL[tc].g;ctx.lineWidth=2;
+    ctx.shadowColor=PAL[tc].g;ctx.shadowBlur=10;
+    ctx.beginPath();ctx.arc(sx,topY,BR+3,0,7);ctx.stroke();
+    ctx.restore();
+
+    // Special platform indicator
+    if(pt.special==='rainbow'){
+      // Rainbow shimmer ring
+      const t2=Date.now()*.004;
+      for(let a=0;a<6;a++){
+        const ang=t2+a*1.047;
+        ctx.fillStyle=PAL[a%4].g;ctx.globalAlpha=.5+Math.sin(t2+a)*.2;
+        ctx.beginPath();ctx.arc(sx+Math.cos(ang)*(BR+6),topY+Math.sin(ang)*(BR+6),3,0,7);ctx.fill();
+      }
+      ctx.globalAlpha=1;
+      ctx.fillStyle='#fff';ctx.font='bold 10px Arial';ctx.textAlign='center';
+      ctx.fillText('🌈',sx,topY-BR-10);
+    } else if(pt.special==='star'){
+      const pulse=.7+Math.sin(Date.now()*.005)*.3;
+      ctx.save();ctx.strokeStyle='#ffd60a';ctx.lineWidth=2;ctx.globalAlpha=pulse;
+      ctx.shadowColor='#ffd60a';ctx.shadowBlur=12;
+      ctx.beginPath();ctx.arc(sx,topY,BR+6,0,7);ctx.stroke();ctx.restore();
+      ctx.fillStyle='#ffd60a';ctx.font='bold 12px Arial';ctx.textAlign='center';
+      ctx.fillText('⭐',sx,topY-BR-10);
+    } else if(pt.special==='skull'){
+      ctx.save();ctx.strokeStyle='#ff4444';ctx.lineWidth=2;
+      ctx.globalAlpha=.4+Math.sin(Date.now()*.006)*.2;
+      ctx.setLineDash([3,3]);
+      ctx.beginPath();ctx.arc(sx,topY,BR+5,0,7);ctx.stroke();
+      ctx.setLineDash([]);ctx.restore();
+      ctx.fillStyle='#ff4444';ctx.font='bold 11px Arial';ctx.textAlign='center';
+      ctx.fillText('💀',sx,topY-BR-10);
+    }
+
+    // Color match indicators for upcoming platforms
+    if(i>pl.pi&&i<=pl.pi+4){
+      const colors=[pl.col,pl.nxt,pl.nxt2];
+      const labels=['当前','下个','下下'];
+      const labelCols=['#fff','#ccc','#999'];
+      let matchIdx=-1;
+      if(pt.special==='rainbow') matchIdx=0; // rainbow always matches current
+      else { for(let m=0;m<3;m++){if(pt.bubs.length&&pt.bubs[pt.bubs.length-1]===colors[m]){matchIdx=m;break;}} }
+
+      if(matchIdx>=0){
+        // Match badge
+        const badgeY=topY-BR-24-(pt.special?14:0);
+        const c2=matchIdx===0?PAL[pl.col]:matchIdx===1?PAL[pl.nxt]:PAL[pl.nxt2];
+        ctx.fillStyle=c2.g;ctx.globalAlpha=.7+Math.sin(Date.now()*.004)*.2;
+        ctx.font='bold 9px Arial';ctx.textAlign='center';
+        ctx.fillText(`[${labels[matchIdx]}色]`,sx,badgeY);
+        ctx.globalAlpha=1;
+        // Colored underline
+        ctx.strokeStyle=c2.g;ctx.lineWidth=1.5;ctx.globalAlpha=.5;
+        ctx.beginPath();ctx.moveTo(sx-16,badgeY+3);ctx.lineTo(sx+16,badgeY+3);ctx.stroke();
+        ctx.globalAlpha=1;
+      }
+    }
+  }
+}
+
+function drawPlayer(){
+  if(gs==='menu')return;
+  const sx=pl.x-camX,sy=pl.y;
+  const c=PAL[pl.col];
+
+  // Shadow
+  if(pl.st==='jumping'){
+    const sc2=Math.max(.3,1-(BASE_Y-sy)/350);
+    ctx.save();ctx.globalAlpha=.18*sc2;ctx.fillStyle='#000';
+    ctx.beginPath();ctx.ellipse(sx,BASE_Y+2,PR*sc2,4*sc2,0,0,7);ctx.fill();
+    ctx.restore();
+  }
+
+  let sX=1,sY=1;
+  if(pl.st==='charging'){sX=1+pl.sq*.25;sY=1-pl.sq*.2;}
+  else if(pl.st==='jumping'){const sp=Math.abs(pl.vy);sX=1-Math.min(sp*.012,.15);sY=1+Math.min(sp*.012,.15);}
+  else if(pl.st==='landing'){sX=1+pl.sq*.3;sY=1-pl.sq*.25;}
+
+  ctx.save();ctx.translate(sx,sy-PR);ctx.scale(sX,sY);
+  ctx.shadowColor=c.g;ctx.shadowBlur=14;
+  const bg=ctx.createRadialGradient(-3,-3,2,0,0,PR);
+  bg.addColorStop(0,lighten(c.f,70));bg.addColorStop(.5,c.f);bg.addColorStop(1,c.d);
+  ctx.fillStyle=bg;ctx.beginPath();ctx.arc(0,0,PR,0,7);ctx.fill();
+  ctx.shadowBlur=0;
+  ctx.fillStyle='rgba(255,255,255,.3)';
+  ctx.beginPath();ctx.ellipse(-PR*.3,-PR*.35,PR*.3,PR*.15,-.4,0,7);ctx.fill();
+
+  // Eyes
+  const e=PR*.22;
+  ctx.fillStyle='#fff';
+  ctx.beginPath();ctx.ellipse(-PR*.25,-PR*.1,e*1.5,e*1.8,0,0,7);ctx.fill();
+  ctx.beginPath();ctx.ellipse(PR*.25,-PR*.1,e*1.5,e*1.8,0,0,7);ctx.fill();
+  ctx.fillStyle='#222';
+  ctx.beginPath();ctx.arc(-PR*.22,-PR*.05,e*.9,0,7);ctx.fill();
+  ctx.beginPath();ctx.arc(PR*.28,-PR*.05,e*.9,0,7);ctx.fill();
+  ctx.fillStyle='#fff';
+  ctx.beginPath();ctx.arc(-PR*.26,-PR*.15,e*.35,0,7);ctx.fill();
+  ctx.beginPath();ctx.arc(PR*.24,-PR*.15,e*.35,0,7);ctx.fill();
+  ctx.fillStyle='rgba(255,150,150,.3)';
+  ctx.beginPath();ctx.ellipse(-PR*.45,PR*.15,e*1.2,e*.6,0,0,7);ctx.fill();
+  ctx.beginPath();ctx.ellipse(PR*.45,PR*.15,e*1.2,e*.6,0,0,7);ctx.fill();
+
+  // Mouth
+  if(pl.st==='jumping'&&pl.vy<-2){
+    ctx.fillStyle='#222';ctx.beginPath();ctx.ellipse(0,PR*.22,PR*.14,PR*.12,0,0,7);ctx.fill();
+  } else if(pl.st==='jumping'&&pl.vy>4){
+    // Scared falling
+    ctx.fillStyle='#222';ctx.beginPath();ctx.arc(0,PR*.25,PR*.12,0,7);ctx.fill();
+  } else {
+    ctx.strokeStyle='#222';ctx.lineWidth=1.5;ctx.lineCap='round';
+    ctx.beginPath();ctx.arc(0,PR*.15,PR*.22,.2,Math.PI-.2);ctx.stroke();
+  }
+  ctx.restore();
+
+  // Shield indicator (drawn outside transform)
+  if(pl.shield){
+    const shsx=pl.x-camX, shsy=pl.y-PR;
+    ctx.save();
+    ctx.strokeStyle='#52b788';ctx.lineWidth=2;
+    ctx.shadowColor='#52b788';ctx.shadowBlur=10;
+    ctx.globalAlpha=.5+Math.sin(Date.now()*.005)*.2;
+    ctx.beginPath();ctx.arc(shsx,shsy,PR+5,0,7);ctx.stroke();
+    ctx.restore();
+  }
+}
+
+function drawTrajectory(){
+  if(gs==='menu'||pl.st!=='charging'||pl.pow<5)return;
+  const p=pl.pow;
+  const c=PAL[pl.col];
+  let tx=pl.x, ty=pl.y;
+  let tvx=1.8+p*.042, tvy=-(7.5+p*.035);
+
+  // Simulate full arc, store points
+  const pts=[];
+  let landX=-1,landY=-1,landPlat=-1;
+  for(let f=0;f<120;f++){
+    tvy+=GRAVITY;
+    tx+=tvx; ty+=tvy;
+    pts.push({x:tx-camX,y:ty});
+    if(tvy>0){
+      for(let i=pl.pi+1;i<plats.length;i++){
+        const pt=plats[i];
+        if(!pt.bubs.length)continue;
+        const top=pTop(pt);
+        if(ty>=top-4&&ty<=top+BD*.6&&Math.abs(tx-pt.x)<=MAGNET){
+          landX=pt.x; landY=top; landPlat=i; break;
+        }
+      }
+    }
+    if(landX>=0||ty>H)break;
+  }
+  if(!pts.length)return;
+
+  ctx.save();
+  const canLand=landX>=0;
+  const t=Date.now()*.003; // animation time
+
+  // ---- 1. Gradient glow trail ----
+  // Outer glow
+  ctx.lineWidth=10;ctx.lineCap='round';ctx.lineJoin='round';
+  ctx.strokeStyle=canLand?`rgba(${c.f.slice(1).match(/../g).map(h=>parseInt(h,16)).join(',')},.08)`:'rgba(255,60,60,.06)';
+  ctx.beginPath();ctx.moveTo(pts[0].x,pts[0].y);
+  for(let i=1;i<pts.length;i++) ctx.lineTo(pts[i].x,pts[i].y);
+  ctx.stroke();
+
+  // Main colored trail with fade
+  for(let i=1;i<pts.length;i++){
+    const progress=i/pts.length;
+    const alpha=canLand?(.5-.3*progress):(.3-.2*progress);
+    ctx.strokeStyle=canLand?
+      `rgba(${c.f.slice(1).match(/../g).map(h=>parseInt(h,16)).join(',')},${alpha})`:
+      `rgba(255,80,80,${alpha})`;
+    ctx.lineWidth=3-progress*1.5;
+    ctx.beginPath();ctx.moveTo(pts[i-1].x,pts[i-1].y);ctx.lineTo(pts[i].x,pts[i].y);ctx.stroke();
+  }
+
+  // ---- 2. Animated dots along path ----
+  const dotSpacing=8;
+  const animOffset=(Date.now()*.015)%dotSpacing;
+  for(let i=0;i<pts.length;i++){
+    if((i+Math.floor(animOffset))%dotSpacing!==0)continue;
+    const progress=i/pts.length;
+    const sz=3.5-progress*2;
+    const alpha=canLand?(.7-.5*progress):(.4-.3*progress);
+    ctx.fillStyle=canLand?c.g:'#ff6b6b';
+    ctx.globalAlpha=Math.max(0,alpha);
+    ctx.beginPath();ctx.arc(pts[i].x,pts[i].y,Math.max(.5,sz),0,7);ctx.fill();
+  }
+  ctx.globalAlpha=1;
+
+  // ---- 3. Landing indicator ----
+  if(canLand){
+    const lsx=landX-camX;
+    const pt=plats[landPlat];
+    const isMatch=topMatches(pt,pl.col);
+    const isSkull=pt.special==='skull';
+    const isStar=pt.special==='star';
+    const skipped2=landPlat-pl.pi-1;
+    const pulse=Math.sin(t*3)*.15+.85;
+
+    // Landing zone highlight
+    const ringCol=isSkull?'rgba(255,60,60':isMatch?`rgba(${c.f.slice(1).match(/../g).map(h=>parseInt(h,16)).join(',')}`:isStar?'rgba(255,215,0':'rgba(255,255,255';
+    ctx.fillStyle=ringCol+`,${.15*pulse})`;
+    ctx.beginPath();ctx.ellipse(lsx,landY,BD*.7,BD*.25,0,0,7);ctx.fill();
+
+    // Concentric rings
+    for(let ring=0;ring<3;ring++){
+      const r=(12+ring*8)*pulse;
+      const a=(.4-.12*ring)*pulse;
+      ctx.strokeStyle=isSkull?'#ff4444':isMatch?c.g:isStar?'#ffd60a':'rgba(255,255,255,.5)';
+      ctx.globalAlpha=Math.max(0,a);
+      ctx.lineWidth=1.5-ring*.3;
+      ctx.beginPath();ctx.arc(lsx,landY-2,r,0,7);ctx.stroke();
+    }
+    ctx.globalAlpha=1;
+
+    // Landing shadow
+    ctx.fillStyle='rgba(0,0,0,.12)';
+    ctx.beginPath();ctx.ellipse(lsx,landY+2,PR+6,5,0,0,7);ctx.fill();
+
+    // Ghost player at landing spot
+    ctx.globalAlpha=.3+Math.sin(t*4)*.1;
+    const gr=ctx.createRadialGradient(lsx-2,landY-PR-2,2,lsx,landY-PR,PR);
+    gr.addColorStop(0,lighten(c.f,50));gr.addColorStop(.6,c.f);gr.addColorStop(1,c.d);
+    ctx.fillStyle=gr;
+    ctx.beginPath();ctx.arc(lsx,landY-PR,PR*.8,0,7);ctx.fill();
+    ctx.globalAlpha=1;
+
+    // Context-aware landing text
+    const txtY=landY-BD*pt.bubs.length-15;
+    ctx.font='bold 12px Arial'; ctx.textAlign='center';
+    ctx.globalAlpha=.6+Math.sin(t*5)*.3;
+    if(isSkull){
+      ctx.fillStyle='#ff4444';ctx.fillText('💀 陷阱! 危险!',lsx,txtY);
+    } else if(isMatch && isStar){
+      ctx.fillStyle='#ffd60a';ctx.fillText('⭐💎 匹配+双倍!',lsx,txtY);
+    } else if(isMatch){
+      ctx.fillStyle=c.g;ctx.fillText('💎 匹配!',lsx,txtY);
+    } else if(isStar){
+      ctx.fillStyle='#ffd60a';ctx.fillText('⭐ 双倍分',lsx,txtY);
+    }
+    if(skipped2>=1){
+      ctx.fillStyle='rgba(255,255,255,.6)';ctx.font='bold 10px Arial';
+      ctx.fillText(`⏭ 跳过${skipped2}个`,lsx,txtY-14);
+    }
+    ctx.globalAlpha=1;
+
+    // Arrow
+    ctx.fillStyle=isSkull?'#ff4444':isMatch?c.g:isStar?'#ffd60a':'rgba(255,255,255,.5)';
+    ctx.globalAlpha=.5+Math.sin(t*6)*.3;
+    const ay=landY-PR*2-18+Math.sin(t*4)*4;
+    ctx.beginPath();ctx.moveTo(lsx,ay+10);ctx.lineTo(lsx-6,ay);ctx.lineTo(lsx+6,ay);ctx.closePath();ctx.fill();
+    ctx.globalAlpha=1;
+
+  } else {
+    // Miss warning: pulsing X + danger zone
+    const esx=pts[pts.length-1].x, ey=pts[pts.length-1].y;
+    const pulse=Math.sin(t*5)*.3+.7;
+
+    // Danger glow
+    ctx.fillStyle=`rgba(255,60,60,${.1*pulse})`;
+    ctx.beginPath();ctx.arc(esx,ey,20,0,7);ctx.fill();
+
+    // X mark
+    ctx.strokeStyle=`rgba(255,80,80,${.6*pulse})`;ctx.lineWidth=3;ctx.lineCap='round';
+    ctx.beginPath();ctx.moveTo(esx-7,ey-7);ctx.lineTo(esx+7,ey+7);ctx.stroke();
+    ctx.beginPath();ctx.moveTo(esx+7,ey-7);ctx.lineTo(esx-7,ey+7);ctx.stroke();
+
+    // Warning text
+    ctx.fillStyle=`rgba(255,100,100,${.5*pulse})`;ctx.font='bold 11px Arial';ctx.textAlign='center';
+    ctx.fillText('落空!',esx,ey-15);
+  }
+
+  ctx.restore();
+}
+
+function drawChgBar(){
+  if(gs==='menu'||pl.st!=='charging')return;
+  const sx=pl.x-camX,sy=pl.y-PR*2-22;
+  const bw=52,bh=8;
+  ctx.fillStyle='rgba(0,0,0,.3)';rRect(sx-bw/2,sy,bw,bh,3);ctx.fill();
+  const pct=pl.pow/MAX_POW;
+  const col=pct<.5?'#52b788':pct<.8?'#ffd60a':'#ff6b6b';
+  ctx.fillStyle=col;rRect(sx-bw/2,sy,bw*pct,bh,3);ctx.fill();
+  ctx.fillStyle='#fff';ctx.font='bold 10px Arial';ctx.textAlign='center';
+  ctx.fillText(Math.floor(pl.pow)+'%',sx,sy-4);
+}
+
+function drawFloats(){
+  if(gs==='menu')return;
+  const t=Date.now()*.003;
+  for(const f of floats){
+    if(!f.alive)continue;
+    const sx2=f.x-camX;
+    if(sx2<-30||sx2>W+30)continue;
+    const pulse=.85+Math.sin(t+f.t)*.15;
+
+    if(f.type==='coin'){
+      // Gold coin
+      ctx.save();ctx.shadowColor='#ffd60a';ctx.shadowBlur=8*pulse;
+      ctx.fillStyle='#ffd60a';
+      ctx.beginPath();ctx.arc(sx2,f.y,8*pulse,0,7);ctx.fill();
+      ctx.fillStyle='#fff';ctx.globalAlpha=.6;
+      ctx.beginPath();ctx.arc(sx2-2,f.y-2,3,0,7);ctx.fill();
+      ctx.globalAlpha=1;ctx.fillStyle='#b8860b';ctx.font='bold 9px Arial';ctx.textAlign='center';
+      ctx.fillText('$',sx2+.5,f.y+3);
+      ctx.restore();
+    } else if(f.type==='ammo'){
+      // Blue ammo
+      ctx.save();ctx.shadowColor='#6fa8f5';ctx.shadowBlur=8*pulse;
+      ctx.fillStyle='#6fa8f5';
+      ctx.beginPath();ctx.arc(sx2,f.y,7*pulse,0,7);ctx.fill();
+      ctx.fillStyle='#fff';ctx.font='bold 8px Arial';ctx.textAlign='center';
+      ctx.fillText('+',sx2,f.y+3);
+      ctx.restore();
+    } else if(f.type==='shield'){
+      // Green shield
+      ctx.save();ctx.shadowColor='#52b788';ctx.shadowBlur=8*pulse;
+      ctx.strokeStyle='#52b788';ctx.lineWidth=2;
+      ctx.beginPath();ctx.arc(sx2,f.y,8*pulse,0,7);ctx.stroke();
+      ctx.fillStyle='#52b788';ctx.globalAlpha=.3;
+      ctx.beginPath();ctx.arc(sx2,f.y,8*pulse,0,7);ctx.fill();
+      ctx.globalAlpha=1;ctx.fillStyle='#fff';ctx.font='bold 9px Arial';ctx.textAlign='center';
+      ctx.fillText('🛡',sx2,f.y+4);
+      ctx.restore();
+    }
+  }
+}
+
+function drawAirShots(){
+  if(gs==='menu')return;
+  // Draw active shots
+  for(const s of airShots){
+    const sx2=s.x-camX;
+    const c=PAL[s.col];
+    ctx.save();ctx.shadowColor=c.g;ctx.shadowBlur=8;
+    const g=ctx.createRadialGradient(sx2-2,s.y-2,1,sx2,s.y,6);
+    g.addColorStop(0,'#fff');g.addColorStop(.4,c.g);g.addColorStop(1,c.d);
+    ctx.fillStyle=g;ctx.beginPath();ctx.arc(sx2,s.y,6,0,7);ctx.fill();
+    ctx.restore();
+  }
+  // Draw aim crosshair when jumping with ammo
+  if(pl.st==='jumping'&&ammo>0){
+    const t=Date.now()*.005;
+    ctx.save();
+    ctx.strokeStyle='rgba(255,255,255,.35)';ctx.lineWidth=1;
+    // Aim line from player to mouse
+    const psx=pl.x-camX;
+    ctx.setLineDash([3,4]);
+    ctx.beginPath();ctx.moveTo(psx,pl.y);ctx.lineTo(mx,my);ctx.stroke();
+    ctx.setLineDash([]);
+    // Crosshair at mouse
+    const cr=12+Math.sin(t*3)*2;
+    ctx.strokeStyle=`rgba(${PAL[pl.col].f.slice(1).match(/../g).map(h=>parseInt(h,16)).join(',')},.5)`;
+    ctx.lineWidth=1.5;
+    ctx.beginPath();ctx.arc(mx,my,cr,0,7);ctx.stroke();
+    ctx.beginPath();ctx.moveTo(mx-cr-4,my);ctx.lineTo(mx-cr+6,my);ctx.stroke();
+    ctx.beginPath();ctx.moveTo(mx+cr-6,my);ctx.lineTo(mx+cr+4,my);ctx.stroke();
+    ctx.beginPath();ctx.moveTo(mx,my-cr-4);ctx.lineTo(mx,my-cr+6);ctx.stroke();
+    ctx.beginPath();ctx.moveTo(mx,my+cr-6);ctx.lineTo(mx,my+cr+4);ctx.stroke();
+    // Small dot center
+    ctx.fillStyle=PAL[pl.col].g;ctx.beginPath();ctx.arc(mx,my,2,0,7);ctx.fill();
+    ctx.restore();
+  }
+}
+
+function drawAmmoUI(){
+  if(gs==='menu'||pl.st!=='jumping')return;
+  // Ammo indicator near player
+  const sx=pl.x-camX, sy=pl.y-PR-28;
+  for(let i=0;i<MAX_AMMO;i++){
+    const ax=sx-((MAX_AMMO-1)*8)/2+i*8;
+    if(i<ammo){
+      ctx.fillStyle=PAL[pl.col].g;
+      ctx.shadowColor=PAL[pl.col].g;ctx.shadowBlur=4;
+    } else {
+      ctx.fillStyle='rgba(255,255,255,.2)';
+      ctx.shadowBlur=0;
+    }
+    ctx.beginPath();ctx.arc(ax,sy,3,0,7);ctx.fill();
+    ctx.shadowBlur=0;
+  }
+  // "Click to shoot" hint on first few jumps
+  if(jumps<=2&&ammo===MAX_AMMO){
+    ctx.fillStyle='rgba(255,255,255,.6)';ctx.font='bold 11px Arial';ctx.textAlign='center';
+    ctx.fillText('点击射击泡泡!',sx,sy-12);
+  }
+}
+
+function drawParts(){
+  for(const p of parts){
+    if(p.life<=0)continue;
+    const sx=p.x-camX;
+    ctx.save();ctx.globalAlpha=Math.max(0,p.life/35);ctx.fillStyle=p.col;
+    ctx.beginPath();ctx.arc(sx,p.y,Math.max(.1,p.sz*(p.life/30)),0,7);ctx.fill();ctx.restore();
+  }
+}
+function drawPops(){
+  for(const p of pops){
+    if(p.life<=0)continue;
+    const sx=p.x-camX;
+    ctx.save();ctx.globalAlpha=Math.max(0,p.life/50);
+    ctx.fillStyle=p.col;ctx.font='bold 16px Arial';ctx.textAlign='center';
+    ctx.shadowColor='rgba(0,0,0,.4)';ctx.shadowBlur=3;
+    ctx.fillText(p.t,sx,p.y);ctx.restore();
+  }
+}
+
+function drawUI(){
+  if(gs==='menu')return;
+  // Score
+  ctx.fillStyle='rgba(0,0,0,.35)';rRect(8,8,135,50,8);ctx.fill();
+  ctx.fillStyle='#fff';ctx.font='bold 14px Arial';ctx.textAlign='left';
+  ctx.fillText(`得分: ${sc}`,18,28);
+  ctx.fillStyle='rgba(255,255,255,.6)';ctx.font='12px Arial';
+  ctx.fillText(`最高: ${best}`,18,46);
+
+  // Combo & streak
+  if(combo>=2||streak>=5){
+    ctx.fillStyle='rgba(0,0,0,.35)';rRect(W-115,8,107,combo>=2&&streak>=5?46:28,8);ctx.fill();
+    ctx.textAlign='right';
+    if(combo>=2){
+      const mult=(1+combo*0.3).toFixed(1);
+      ctx.fillStyle='#ffd60a';ctx.font='bold 13px Arial';
+      ctx.fillText(`🔥 ${combo}连击 x${mult}`,W-14,28);
+    }
+    if(streak>=5){
+      ctx.fillStyle='#ff6b6b';ctx.font='bold 11px Arial';
+      ctx.fillText(`🏃 ${streak}连续着陆`,W-14,combo>=2?44:28);
+    }
+  }
+
+  // Color queue: 3 colors
+  const ix=W/2;
+  ctx.fillStyle='rgba(0,0,0,.35)';rRect(ix-80,5,160,36,8);ctx.fill();
+  ctx.fillStyle='rgba(255,255,255,.7)';ctx.font='9px Arial';ctx.textAlign='center';
+  ctx.fillText('当前',ix-48,16); ctx.fillText('下个',ix,16); ctx.fillText('下下',ix+48,16);
+  drawBub(ix-48,29,pl.col,10,false);
+  drawBub(ix,29,pl.nxt,8,false);
+  drawBub(ix+48,29,pl.nxt2,7,false);
+  ctx.strokeStyle='#fff';ctx.lineWidth=2;
+  ctx.beginPath();ctx.arc(ix-48,29,12,0,7);ctx.stroke();
+  ctx.strokeStyle='rgba(255,255,255,.4)';ctx.lineWidth=1;
+  ctx.beginPath();ctx.arc(ix,29,10,0,7);ctx.stroke();
+  ctx.beginPath();ctx.arc(ix+48,29,9,0,7);ctx.stroke();
+  // Arrow indicators
+  ctx.fillStyle='rgba(255,255,255,.3)';ctx.font='10px Arial';
+  ctx.fillText('→',ix-24,31); ctx.fillText('→',ix+24,31);
+
+  // Instructions hint (first few jumps)
+  if(jumps<3&&pl.st==='idle'){
+    const blink=Math.sin(Date.now()*.004)>.2;
+    if(blink){
+      ctx.fillStyle='rgba(255,255,255,.7)';ctx.font='bold 15px Arial';ctx.textAlign='center';
+      ctx.fillText('长按蓄力 → 松手跳跃 → 空中点击射击!',W/2,H-60);
+    }
+  }
+}
+
+// ====== OVERLAY ======
+const ov=document.getElementById('ov');
+function showOv(h,t,b){
+  document.getElementById('ovH').textContent=h;
+  document.getElementById('ovT').textContent=t;
+  document.getElementById('btn').textContent=b;
+  ov.classList.remove('off');
+}
+document.getElementById('btn').addEventListener('click',e=>{
+  e.stopPropagation();
+  if(gs==='menu'||gs==='over'){initGame();ov.classList.add('off');}
+});
+
+// ====== INPUT ======
+let pressing=false;
+function getPos(e){const r=cv.getBoundingClientRect();return{x:(e.clientX-r.left)*(W/r.width),y:(e.clientY-r.top)*(H/r.height)};}
+function getTouchPos(e){const t=e.touches[0]||e.changedTouches[0];const r=cv.getBoundingClientRect();return{x:(t.clientX-r.left)*(W/r.width),y:(t.clientY-r.top)*(H/r.height)};}
+
+cv.addEventListener('mousemove',e=>{const p=getPos(e);mx=p.x;my=p.y;});
+
+cv.addEventListener('mousedown',e=>{
+  if(gs!=='play')return;
+  const p=getPos(e);mx=p.x;my=p.y;
+  if(pl.st==='jumping'){
+    fireAirShot(mx,my); // shoot while in air!
+  } else if(pl.st==='idle'){
+    pressing=true;startChg();
+  }
+});
+cv.addEventListener('mouseup',()=>{if(pressing){pressing=false;relJump();}});
+cv.addEventListener('mouseleave',()=>{if(pressing){pressing=false;relJump();}});
+
+cv.addEventListener('touchstart',e=>{
+  e.preventDefault();
+  if(gs!=='play')return;
+  const p=getTouchPos(e);mx=p.x;my=p.y;
+  if(pl.st==='jumping'){
+    fireAirShot(mx,my);
+  } else if(pl.st==='idle'){
+    pressing=true;startChg();
+  }
+});
+cv.addEventListener('touchmove',e=>{e.preventDefault();const p=getTouchPos(e);mx=p.x;my=p.y;});
+cv.addEventListener('touchend',e=>{e.preventDefault();if(pressing){pressing=false;relJump();}});
+
+// ====== LOOP ======
+function draw(){
+  ctx.save();
+  if(shake>0)ctx.translate((Math.random()-.5)*shake,(Math.random()-.5)*shake);
+  drawBg();drawPlats();drawFloats();drawTrajectory();drawAirShots();drawPlayer();drawAmmoUI();drawChgBar();drawParts();drawPops();drawUI();
+  ctx.restore();
+}
+!function loop(){update();draw();requestAnimationFrame(loop);}();
+</script>
+</body>
+</html>
