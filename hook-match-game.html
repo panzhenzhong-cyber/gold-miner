@@ -1,0 +1,480 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>钩子了个钩子</title>
+<style>
+  *{margin:0;padding:0;box-sizing:border-box}
+  body{background:#3a2a1c;display:flex;justify-content:center;align-items:center;
+    min-height:100vh;font-family:Arial,sans-serif;overflow:hidden;user-select:none}
+  #box{position:relative}
+  canvas{display:block;border-radius:12px;box-shadow:0 0 40px rgba(0,0,0,.5)}
+  #ov{position:absolute;top:0;left:0;width:100%;height:100%;
+    display:flex;flex-direction:column;justify-content:center;align-items:center;
+    background:rgba(0,0,0,.78);border-radius:12px;z-index:10}
+  #ov.off{display:none}
+  #ov h1{color:#ffd60a;font-size:32px;margin-bottom:10px;text-shadow:2px 2px 6px #000}
+  #ov .t{color:#ddd;font-size:14px;margin-bottom:14px;text-align:center;line-height:1.9;white-space:pre-line}
+  .btn{padding:14px 44px;font-size:20px;font-weight:bold;color:#1a1a2e;
+    background:linear-gradient(135deg,#ffd60a,#e6a817);border:none;border-radius:10px;
+    cursor:pointer;box-shadow:0 4px 14px rgba(255,214,10,.4);margin-top:8px}
+  .btn:hover{transform:scale(1.05)}
+</style>
+</head>
+<body>
+<div id="box">
+  <canvas id="c" width="480" height="760"></canvas>
+  <div id="ov">
+    <h1 id="ovH">⛏️ 钩子了个钩子</h1>
+    <div class="t" id="ovT">用钩子从矿洞中抓取矿石
+3个同类矿石自动消除得分!
+收集槽满7个就矿洞坍塌!
+
+⚠️ 看清层叠关系，规划抓取顺序
+🥇金矿快 🪨铁矿慢 💎钻石值钱</div>
+    <button class="btn" id="btn">开始挖矿</button>
+  </div>
+</div>
+<script>
+const cv=document.getElementById('c'),ctx=cv.getContext('2d');
+const W=480,H=760;
+
+// ====== CONSTANTS ======
+const PX=W/2,PY=72; // hook pivot
+const ROWS=4,COLS=5;
+const CR=24; // cell radius
+const SP=58; // cell spacing
+const GX=W/2-(COLS-1)*SP/2;
+const GY=210;
+const SLOT_Y=700,SLOT_R=20;
+const MAX_SLOTS=7;
+
+const MT=[
+  {name:'金矿',col:'#ffd700',dk:'#b8960b',gl:'#fff7a0',spd:5.5,val:30},
+  {name:'钻石',col:'#50d0f0',dk:'#208898',gl:'#a0f0ff',spd:6,val:50},
+  {name:'铁矿',col:'#95a5a6',dk:'#6a7a7b',gl:'#c0cccd',spd:2.5,val:10},
+  {name:'铜矿',col:'#e67e22',dk:'#a85a12',gl:'#f0a050',spd:3.5,val:15},
+  {name:'紫晶',col:'#9b59b6',dk:'#6c3483',gl:'#c39bd3',spd:3.8,val:25},
+];
+
+// ====== STATE ======
+let grid=[],hook={},slots=[];
+let sc=0,lv=1,gs='menu';
+let pops=[],parts=[];
+let shake=0,mLeft=0;
+let matchAnim=null; // {type, timer, slotIndices}
+
+// ====== HELPERS ======
+function lighten(hex,a){const n=parseInt(hex.slice(1),16);return`rgb(${Math.min(255,(n>>16)+a)},${Math.min(255,((n>>8)&0xff)+a)},${Math.min(255,(n&0xff)+a)})`;}
+function rRect(x,y,w,h,r){ctx.beginPath();ctx.moveTo(x+r,y);ctx.lineTo(x+w-r,y);ctx.quadraticCurveTo(x+w,y,x+w,y+r);ctx.lineTo(x+w,y+h-r);ctx.quadraticCurveTo(x+w,y+h,x+w-r,y+h);ctx.lineTo(x+r,y+h);ctx.quadraticCurveTo(x,y+h,x,y+h-r);ctx.lineTo(x,y+r);ctx.quadraticCurveTo(x,y,x+r,y);ctx.closePath();}
+function cXY(r,c){return{x:GX+c*SP,y:GY+r*SP};}
+function cTop(r,c){const cell=grid[r]&&grid[r][c];if(!cell)return null;const cl=cell.types;for(let i=2;i>=0;i--)if(cl[i]>=0)return{l:i,t:cl[i]};return null;}
+
+// ====== GRID ======
+function initGrid(){
+  const types=Math.min(2+lv,MT.length);
+  const layers=3; // always 3 layers — core mechanic
+  const total=ROWS*COLS*layers;
+  const pool=[];
+  const base=Math.floor(total/types/3)*3;
+  for(let t=0;t<types;t++)for(let i=0;i<base;i++)pool.push(t);
+  let ti=0;
+  while(pool.length+3<=total){pool.push(ti%types,ti%types,ti%types);ti++;}
+  while(pool.length<total)pool.push(Math.floor(Math.random()*types));
+  for(let i=pool.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[pool[i],pool[j]]=[pool[j],pool[i]];}
+
+  grid=[];mLeft=0;
+  let idx=0;
+  for(let r=0;r<ROWS;r++){grid[r]=[];for(let c=0;c<COLS;c++){
+    const cl=[-1,-1,-1];
+    const reveal=[false,false,true]; // layer 2 (top) always revealed
+    for(let l=0;l<layers;l++)if(idx<pool.length){cl[l]=pool[idx++];mLeft++;}
+    // 30% chance to reveal non-top layers
+    for(let l=0;l<layers-1;l++) if(cl[l]>=0&&Math.random()<.3) reveal[l]=true;
+    grid[r][c]={types:cl, reveal};
+  }}
+}
+
+// ====== HOOK ======
+function initHook(){
+  hook={ang:Math.PI/2,dir:1,swSpd:.02,st:'swing',
+    len:0,maxLen:480,extSpd:8,retSpd:5,
+    gR:-1,gC:-1,gT:-1,hx:PX,hy:PY};
+}
+
+function fireHook(){
+  if(hook.st!=='swing'||gs!=='play')return;
+  hook.st='extend';hook.len=0;
+  hook.gR=-1;hook.gC=-1;hook.gT=-1;
+}
+
+function updHook(){
+  const h=hook;
+  if(h.st==='swing'){
+    h.ang+=h.dir*h.swSpd;
+    if(h.ang>Math.PI-.18){h.ang=Math.PI-.18;h.dir=-1;}
+    if(h.ang<.18){h.ang=.18;h.dir=1;}
+    h.hx=PX+Math.cos(h.ang)*28;
+    h.hy=PY+Math.sin(h.ang)*28;
+  } else if(h.st==='extend'){
+    h.len+=h.extSpd;
+    h.hx=PX+Math.cos(h.ang)*h.len;
+    h.hy=PY+Math.sin(h.ang)*h.len;
+    for(let r=0;r<ROWS;r++)for(let c=0;c<COLS;c++){
+      const top=cTop(r,c);if(!top)continue;
+      const p=cXY(r,c);
+      if(Math.hypot(h.hx-p.x,h.hy-p.y)<CR+6){
+        h.gR=r;h.gC=c;h.gT=top.t;
+        grid[r][c].types[top.l]=-1;mLeft--;
+        h.retSpd=MT[top.t].spd;
+        h.st='retract';
+        // Grab particles
+        for(let j=0;j<8;j++){const a=Math.random()*6.28;
+          parts.push({x:p.x,y:p.y,vx:Math.cos(a)*2,vy:Math.sin(a)*2,life:15,col:MT[top.t].gl,sz:2+Math.random()*2});}
+        return;
+      }
+    }
+    if(h.len>=h.maxLen||h.hx<-10||h.hx>W+10||h.hy>H-60){
+      h.st='retract';h.retSpd=10;
+    }
+  } else if(h.st==='retract'){
+    h.len-=h.retSpd;
+    h.hx=PX+Math.cos(h.ang)*Math.max(0,h.len);
+    h.hy=PY+Math.sin(h.ang)*Math.max(0,h.len);
+    if(h.len<=0){
+      h.len=0;
+      if(h.gT>=0){addToSlot(h.gT);h.gT=-1;}
+      h.st='swing';
+    }
+  }
+}
+
+// ====== SLOTS ======
+function addToSlot(type){
+  if(gs!=='play')return;
+  slots.push(type);
+  const count=slots.filter(s=>s===type).length;
+  if(count>=3){
+    // Find indices of matching slots
+    const indices=[];
+    for(let i=0;i<slots.length;i++)if(slots[i]===type)indices.push(i);
+    matchAnim={type,timer:18,indices:indices.slice(0,3)};
+    return; // actual removal happens after animation
+  }
+  if(slots.length>=MAX_SLOTS){
+    setTimeout(()=>doGameOver(),300);
+  }
+}
+
+function doMatch(){
+  if(!matchAnim)return;
+  const type=matchAnim.type;
+  let removed=0;
+  for(let i=slots.length-1;i>=0&&removed<3;i--){
+    if(slots[i]===type){slots.splice(i,1);removed++;}
+  }
+  const val=MT[type].val*3;
+  sc+=val;shake=5;
+  pops.push({x:W/2,y:SLOT_Y-35,t:`✨ ${MT[type].name}×3 +${val}`,col:MT[type].col,life:60,vy:-1.5});
+  for(let j=0;j<15;j++){const a=Math.random()*6.28;
+    parts.push({x:W/2,y:SLOT_Y,vx:Math.cos(a)*3,vy:Math.sin(a)*3-2,life:25+Math.random()*15,col:MT[type].gl,sz:2+Math.random()*3});}
+  matchAnim=null;
+
+  // Check level complete
+  if(mLeft<=0&&hook.gT<0){
+    if(slots.length===0){
+      // Perfect clear!
+      doLevelComplete(true);
+    } else {
+      // Check if any more matches possible in slots
+      const counts={};
+      for(const s of slots)counts[s]=(counts[s]||0)+1;
+      const canMatch=Object.values(counts).some(c=>c>=3);
+      if(!canMatch) doLevelComplete(false);
+    }
+  }
+}
+
+function doLevelComplete(perfect){
+  const bonus=15*lv+(perfect?30:0);
+  sc+=bonus;shake=6;
+  const txt=perfect?'完美通关!':'通关!';
+  pops.push({x:W/2,y:H/2-40,t:`🎉 第${lv}关${txt} +${bonus}`,col:'#ffd60a',life:80,vy:-1});
+  for(let j=0;j<25;j++){const a=Math.random()*6.28;
+    parts.push({x:W/2,y:H/2,vx:Math.cos(a)*4,vy:Math.sin(a)*4-2,life:40+Math.random()*20,col:MT[Math.floor(Math.random()*MT.length)].gl,sz:3+Math.random()*4});}
+  lv++;
+  // Keep leftover slots as penalty/challenge
+  setTimeout(()=>{if(gs==='play'){initGrid();initHook();}},1200);
+}
+
+function doGameOver(){
+  gs='over';
+  showOv('矿洞坍塌!',`收集槽满了!\n得分: ${sc}\n到达第 ${lv} 关\n\n提示: 观察层叠，规划抓取顺序!`,'重新开始');
+}
+
+// ====== INIT ======
+function startGame(){
+  sc=0;lv=1;slots=[];matchAnim=null;
+  initGrid();initHook();
+  pops=[];parts=[];shake=0;gs='play';
+}
+
+// ====== UPDATE ======
+function update(){
+  if(gs!=='play')return;
+  updHook();
+  if(matchAnim){matchAnim.timer--;if(matchAnim.timer<=0)doMatch();}
+  for(let i=parts.length-1;i>=0;i--){const p=parts[i];p.x+=p.vx;p.y+=p.vy;p.vy+=.05;p.life--;if(p.life<=0)parts.splice(i,1);}
+  for(let i=pops.length-1;i>=0;i--){pops[i].y+=pops[i].vy;pops[i].life--;if(pops[i].life<=0)pops.splice(i,1);}
+  if(shake>0)shake--;
+}
+
+// ====== DRAWING ======
+function drawBg(){
+  const sg=ctx.createLinearGradient(0,0,0,100);
+  sg.addColorStop(0,'#6ba3d6');sg.addColorStop(1,'#8cbee0');
+  ctx.fillStyle=sg;ctx.fillRect(0,0,W,100);
+  // Clouds
+  ctx.fillStyle='rgba(255,255,255,.4)';
+  [[60,35,20],[180,50,15],[330,28,18],[430,45,13]].forEach(([x,y,r])=>{
+    ctx.beginPath();ctx.arc(x,y,r,0,7);ctx.arc(x+r*.7,y-r*.3,r*.6,0,7);ctx.fill();});
+  // Ground
+  ctx.fillStyle='#6b8c42';ctx.fillRect(0,96,W,10);
+  // Underground
+  const ug=ctx.createLinearGradient(0,106,0,H);
+  ug.addColorStop(0,'#7a5c3a');ug.addColorStop(.15,'#5a4230');
+  ug.addColorStop(.5,'#3a2a1c');ug.addColorStop(1,'#221510');
+  ctx.fillStyle=ug;ctx.fillRect(0,106,W,H-106);
+  // Rock texture dots
+  ctx.fillStyle='rgba(255,255,255,.02)';
+  for(let i=0;i<30;i++){
+    const rx=((i*137+50)%W),ry=150+((i*89+30)%(H-200));
+    ctx.beginPath();ctx.arc(rx,ry,1+i%3,0,7);ctx.fill();
+  }
+}
+
+function drawMinerChar(){
+  const mx=PX,my=32;
+  ctx.fillStyle='#4a90d9';rRect(mx-10,my+2,20,16,3);ctx.fill();
+  ctx.fillStyle='#fdbcb4';ctx.beginPath();ctx.arc(mx,my-6,9,0,7);ctx.fill();
+  ctx.fillStyle='#e6a817';
+  ctx.beginPath();ctx.moveTo(mx-11,my-8);ctx.lineTo(mx+11,my-8);
+  ctx.lineTo(mx+6,my-19);ctx.lineTo(mx-6,my-19);ctx.closePath();ctx.fill();
+  ctx.fillRect(mx-13,my-9,26,3);
+  ctx.fillStyle='#333';
+  ctx.beginPath();ctx.arc(mx-3,my-7,1.5,0,7);ctx.fill();
+  ctx.beginPath();ctx.arc(mx+3,my-7,1.5,0,7);ctx.fill();
+  // Smile
+  ctx.strokeStyle='#333';ctx.lineWidth=1;ctx.beginPath();ctx.arc(mx,my-3,3,.2,Math.PI-.2);ctx.stroke();
+}
+
+function drawMineral(x,y,type,r){
+  const m=MT[type];
+  ctx.save();ctx.shadowColor=m.gl;ctx.shadowBlur=5;
+  const g=ctx.createRadialGradient(x-r*.2,y-r*.2,r*.1,x,y,r);
+  g.addColorStop(0,lighten(m.col,50));g.addColorStop(.6,m.col);g.addColorStop(1,m.dk);
+  ctx.fillStyle=g;
+  ctx.beginPath();
+  for(let i=0;i<7;i++){const a=i*Math.PI*2/7,rr=r*(.88+Math.sin(a*2.5+type*.8)*.12);
+    i===0?ctx.moveTo(x+Math.cos(a)*rr,y+Math.sin(a)*rr):ctx.lineTo(x+Math.cos(a)*rr,y+Math.sin(a)*rr);}
+  ctx.closePath();ctx.fill();
+  ctx.shadowBlur=0;
+  ctx.fillStyle='rgba(255,255,255,.28)';
+  ctx.beginPath();ctx.ellipse(x-r*.2,y-r*.25,r*.28,r*.14,-.4,0,7);ctx.fill();
+  ctx.restore();
+  ctx.fillStyle='rgba(255,255,255,.85)';ctx.font=`bold ${Math.max(9,Math.floor(r*.55))}px Arial`;
+  ctx.textAlign='center';ctx.fillText(m.name[0],x,y+r*.22);
+}
+
+function drawGrid(){
+  for(let r=0;r<ROWS;r++)for(let c=0;c<COLS;c++){
+    const cell=grid[r][c],cl=cell.types,rv=cell.reveal,p=cXY(r,c),top=cTop(r,c);
+    if(!top){
+      ctx.strokeStyle='rgba(255,255,255,.04)';ctx.lineWidth=1;
+      ctx.beginPath();ctx.arc(p.x,p.y,CR-4,0,7);ctx.stroke();
+      continue;
+    }
+
+    const OX=5, OY=6;
+    const present=[];
+    for(let i=0;i<3;i++) if(cl[i]>=0) present.push(i);
+    if(!present.length) continue;
+
+    for(let di=0;di<present.length;di++){
+      const li=present[di];
+      const isTop=(di===present.length-1);
+      const depth=present.length-1-di;
+      const ox=depth*OX, oy=depth*OY;
+      const dx=p.x+ox, dy=p.y+oy;
+
+      if(isTop){
+        // Top layer: always fully visible
+        drawMineral(dx,dy,cl[li],CR);
+      } else if(rv[li]){
+        // Revealed hidden layer: show mineral but dimmed + border to indicate locked
+        ctx.fillStyle='rgba(50,38,25,.8)';
+        ctx.beginPath();
+        for(let i=0;i<7;i++){const a=i*Math.PI*2/7,rr=CR*(.88+Math.sin(a*2.5+cl[li]*.8)*.12);
+          i===0?ctx.moveTo(dx+Math.cos(a)*rr,dy+Math.sin(a)*rr):ctx.lineTo(dx+Math.cos(a)*rr,dy+Math.sin(a)*rr);}
+        ctx.closePath();ctx.fill();
+        ctx.globalAlpha=.4;
+        drawMineral(dx,dy,cl[li],CR-1);
+        ctx.globalAlpha=1;
+        // Lock indicator
+        ctx.strokeStyle='rgba(255,255,255,.12)';ctx.lineWidth=1;
+        ctx.beginPath();ctx.arc(dx,dy,CR-1,0,7);ctx.stroke();
+      } else {
+        // Hidden layer: face-down card
+        const shade=depth===1?'rgba(45,32,20,.92)':'rgba(35,22,12,.95)';
+        ctx.fillStyle=shade;
+        ctx.beginPath();
+        for(let i=0;i<7;i++){const a=i*Math.PI*2/7,rr=(CR-1);
+          i===0?ctx.moveTo(dx+Math.cos(a)*rr,dy+Math.sin(a)*rr):ctx.lineTo(dx+Math.cos(a)*rr,dy+Math.sin(a)*rr);}
+        ctx.closePath();ctx.fill();
+        ctx.strokeStyle='rgba(255,255,255,.06)';ctx.lineWidth=1;
+        ctx.beginPath();ctx.arc(dx,dy,CR-1,0,7);ctx.stroke();
+        ctx.strokeStyle='rgba(255,255,255,.04)';
+        ctx.beginPath();ctx.arc(dx,dy,CR*.5,0,7);ctx.stroke();
+        ctx.fillStyle='rgba(255,255,255,.2)';ctx.font='bold 15px Arial';ctx.textAlign='center';
+        ctx.fillText('?',dx,dy+5);
+      }
+    }
+
+    // Layer count badge
+    if(present.length>1){
+      const bx=p.x+CR-2, by=p.y-CR+2;
+      ctx.fillStyle='rgba(0,0,0,.65)';
+      ctx.beginPath();ctx.arc(bx,by,8,0,7);ctx.fill();
+      ctx.fillStyle=present.length===3?'#ff6b6b':'#ffd60a';
+      ctx.font='bold 10px Arial';ctx.textAlign='center';
+      ctx.fillText(present.length,bx,by+4);
+    }
+  }
+}
+
+function drawHookRope(){
+  const h=hook;
+  ctx.strokeStyle='#8B7355';ctx.lineWidth=2.5;ctx.lineCap='round';
+  ctx.beginPath();ctx.moveTo(PX,PY);ctx.lineTo(h.hx,h.hy);ctx.stroke();
+  // Thinner inner rope
+  ctx.strokeStyle='#a08060';ctx.lineWidth=1;
+  ctx.beginPath();ctx.moveTo(PX,PY);ctx.lineTo(h.hx,h.hy);ctx.stroke();
+
+  ctx.save();ctx.translate(h.hx,h.hy);ctx.rotate(h.ang+Math.PI/2);
+  // Grabbed mineral
+  if(h.gT>=0) drawMineral(0,-4,h.gT,CR*.75);
+  // Hook prongs
+  ctx.strokeStyle='#aaa';ctx.lineWidth=2.5;ctx.lineCap='round';
+  ctx.beginPath();ctx.moveTo(0,-6);ctx.lineTo(0,3);ctx.lineTo(-5,8);ctx.stroke();
+  ctx.beginPath();ctx.moveTo(0,3);ctx.lineTo(5,8);ctx.stroke();
+  ctx.fillStyle='#ccc';ctx.beginPath();ctx.arc(0,0,3.5,0,7);ctx.fill();
+  ctx.restore();
+}
+
+function drawSlots(){
+  const barW=MAX_SLOTS*(SLOT_R*2+6)+12;
+  const barX=(W-barW)/2;
+  // Bar bg
+  ctx.fillStyle='rgba(0,0,0,.55)';rRect(barX,SLOT_Y-SLOT_R-10,barW,SLOT_R*2+20,10);ctx.fill();
+  ctx.strokeStyle='rgba(255,255,255,.1)';ctx.lineWidth=1;
+  rRect(barX,SLOT_Y-SLOT_R-10,barW,SLOT_R*2+20,10);ctx.stroke();
+  // Label
+  ctx.fillStyle=slots.length>=6?'#ff6b6b':slots.length>=5?'#ffd60a':'rgba(255,255,255,.5)';
+  ctx.font='bold 10px Arial';ctx.textAlign='center';
+  ctx.fillText(`收集槽 ${slots.length}/${MAX_SLOTS}`,W/2,SLOT_Y-SLOT_R-14);
+
+  for(let i=0;i<MAX_SLOTS;i++){
+    const sx=barX+9+i*(SLOT_R*2+6)+SLOT_R;
+    ctx.fillStyle='rgba(255,255,255,.04)';
+    ctx.beginPath();ctx.arc(sx,SLOT_Y,SLOT_R+2,0,7);ctx.fill();
+    ctx.strokeStyle='rgba(255,255,255,.08)';ctx.lineWidth=1;
+    ctx.beginPath();ctx.arc(sx,SLOT_Y,SLOT_R+2,0,7);ctx.stroke();
+    if(i<slots.length){
+      // Match animation glow
+      const isMatching=matchAnim&&matchAnim.indices.includes(i);
+      if(isMatching){
+        ctx.save();ctx.shadowColor=MT[matchAnim.type].gl;ctx.shadowBlur=15;
+        ctx.strokeStyle=MT[matchAnim.type].col;ctx.lineWidth=2;
+        ctx.beginPath();ctx.arc(sx,SLOT_Y,SLOT_R+4,0,7);ctx.stroke();
+        ctx.restore();
+      }
+      drawMineral(sx,SLOT_Y,slots[i],SLOT_R-1);
+    }
+  }
+  // Warning flash
+  if(slots.length>=5&&!matchAnim){
+    const blink=Math.sin(Date.now()*.005)>.2;
+    if(blink){
+      ctx.fillStyle=slots.length>=6?'rgba(255,40,40,.12)':'rgba(255,180,0,.06)';
+      rRect(barX,SLOT_Y-SLOT_R-10,barW,SLOT_R*2+20,10);ctx.fill();
+    }
+  }
+}
+
+function drawUI(){
+  if(gs==='menu')return;
+  ctx.fillStyle='rgba(0,0,0,.4)';rRect(8,8,120,44,8);ctx.fill();
+  ctx.fillStyle='#fff';ctx.font='bold 13px Arial';ctx.textAlign='left';
+  ctx.fillText(`⛏️ 第 ${lv} 关`,18,26);
+  ctx.fillStyle='#ffd60a';ctx.font='bold 12px Arial';
+  ctx.fillText(`得分: ${sc}`,18,42);
+
+  ctx.fillStyle='rgba(0,0,0,.4)';rRect(W-115,8,107,28,8);ctx.fill();
+  ctx.fillStyle='rgba(255,255,255,.6)';ctx.font='11px Arial';ctx.textAlign='right';
+  ctx.fillText(`剩余矿石: ${mLeft}`,W-16,27);
+
+  // Swing hint
+  if(hook.st==='swing'&&mLeft>0){
+    ctx.fillStyle='rgba(255,255,255,.3)';ctx.font='12px Arial';ctx.textAlign='center';
+    ctx.fillText('点击发射钩子',W/2,H-30);
+  }
+}
+
+function drawParts(){
+  for(const p of parts){
+    if(p.life<=0)continue;
+    ctx.save();ctx.globalAlpha=Math.max(0,p.life/30);ctx.fillStyle=p.col;
+    ctx.beginPath();ctx.arc(p.x,p.y,Math.max(.1,p.sz*(p.life/25)),0,7);ctx.fill();ctx.restore();
+  }
+}
+function drawPops(){
+  for(const p of pops){
+    if(p.life<=0)continue;
+    ctx.save();ctx.globalAlpha=Math.max(0,p.life/55);
+    ctx.fillStyle=p.col;ctx.font='bold 16px Arial';ctx.textAlign='center';
+    ctx.shadowColor='rgba(0,0,0,.5)';ctx.shadowBlur=4;
+    ctx.fillText(p.t,p.x,p.y);ctx.restore();
+  }
+}
+
+// ====== OVERLAY ======
+const ov=document.getElementById('ov');
+function showOv(h,t,b){
+  document.getElementById('ovH').textContent=h;
+  document.getElementById('ovT').textContent=t;
+  document.getElementById('btn').textContent=b;
+  ov.classList.remove('off');
+}
+document.getElementById('btn').addEventListener('click',e=>{
+  e.stopPropagation();
+  if(gs==='menu'||gs==='over'){startGame();ov.classList.add('off');}
+});
+
+// ====== INPUT ======
+cv.addEventListener('click',()=>{if(gs==='play')fireHook();});
+cv.addEventListener('touchstart',e=>{e.preventDefault();if(gs==='play')fireHook();});
+
+// ====== LOOP ======
+function draw(){
+  ctx.save();
+  if(shake>0)ctx.translate((Math.random()-.5)*shake,(Math.random()-.5)*shake);
+  drawBg();
+  if(gs!=='menu'){drawGrid();drawHookRope();drawMinerChar();drawSlots();drawUI();}
+  drawParts();drawPops();
+  ctx.restore();
+}
+!function loop(){update();draw();requestAnimationFrame(loop);}();
+</script>
+</body>
+</html>

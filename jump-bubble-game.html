@@ -29,9 +29,9 @@
     <h1 id="ovH">🫧 弹射泡泡跳</h1>
     <div class="t" id="ovT">长按蓄力 · 松手跳跃 · 空中射击!
 跳到泡泡柱上，颜色匹配即可消除
-飞行途中点击发射泡泡，提前改造平台!
-🌈彩虹=万能 · ⭐星星=双倍 · 💀骷髅=陷阱
-🔴 红 · 🟢 绿 · 🔵 蓝 · 🟠 橙</div>
+飞行中点击发射泡泡，染色平台或收集道具
+⚠️ 小心顶部矿工的钩子! 射击可击退他
+🌈彩虹=万能 · ⭐双倍 · 💀陷阱 · 🛡️护盾</div>
     <button class="btn" id="btn">开始游戏</button>
   </div>
 </div>
@@ -65,6 +65,16 @@ let gs='menu'; // menu|play|over
 let pops=[],parts=[];
 let shake=0;
 let lastJumpTime=0;
+
+// ====== MINER ENEMY ======
+let miner={
+  x:W/2, dir:1, speed:1.2,
+  hookX:0, hookY:0, hookAng:0, hookSwing:0,
+  st:'idle', // idle | aiming | extending | retracting | stunned
+  timer:0, ropeLen:0, maxRope:550,
+  stunTimer:0, catchCooldown:0,
+};
+
 // Air shooting
 let mx=W/2,my=H/2; // mouse/touch position
 let airShots=[]; // bullets fired while jumping
@@ -110,6 +120,8 @@ function initGame(){
     st:'idle',pow:0,sq:0,lt:0,shield:false};
   camX=pl.x-130; sc=0;combo=0;jumps=0;streak=0;lastJumpTime=Date.now();
   pops=[];parts=[];airShots=[];floats=[];shake=0; gs='play';
+  miner={x:W/2,dir:1,speed:1.8,hookX:0,hookY:0,hookAng:0,hookSwing:0,
+    st:'idle',timer:100,ropeLen:0,maxRope:550,stunTimer:0,catchCooldown:0};
   spawnFloats();
 }
 
@@ -503,9 +515,118 @@ function updPops(){
   for(let i=pops.length-1;i>=0;i--){pops[i].y+=pops[i].vy;pops[i].life--;if(pops[i].life<=0)pops.splice(i,1);}
 }
 
+// ====== MINER UPDATE ======
+function updMiner(){
+  const m=miner;
+  if(m.catchCooldown>0) m.catchCooldown--;
+
+  if(m.st==='stunned'){
+    m.stunTimer--;
+    if(m.stunTimer<=0) {m.st='idle';m.timer=90;}
+    return;
+  }
+
+  // Miner moves independently: patrols back and forth
+  m.x+=m.dir*m.speed;
+  if(m.x>W-30){m.x=W-30;m.dir=-1;}
+  if(m.x<30){m.x=30;m.dir=1;}
+  // Occasionally reverse direction on its own
+  if(Math.random()<.008) m.dir*=-1;
+
+  if(m.st==='idle'){
+    m.hookSwing+=.04;
+    m.hookAng=Math.sin(m.hookSwing)*.6;
+    m.timer--;
+    // Launch hook on its own timer, regardless of player state
+    if(m.timer<=0){
+      m.st='aiming'; m.timer=30;
+    }
+  } else if(m.st==='aiming'){
+    m.timer--;
+    // Aim at a fixed angle that sweeps down, not tracking player precisely
+    // Pick a random-ish target area below
+    if(m.timer===29){
+      // Decide aim direction once at start of aiming
+      const swing=Math.sin(Date.now()*.002)*.5; // -0.5 to 0.5
+      m.hookAng=Math.PI/2 + swing; // mostly downward, slight left/right
+    }
+    if(m.timer<=0){
+      m.st='extending'; m.ropeLen=0;
+    }
+  } else if(m.st==='extending'){
+    m.ropeLen+=12;
+    m.hookX=m.x+Math.cos(m.hookAng)*m.ropeLen;
+    m.hookY=40+Math.sin(m.hookAng)*m.ropeLen;
+
+    // Check if hook catches player
+    const psx=pl.x-camX, psy=pl.y-PR;
+    if(m.catchCooldown<=0 && Math.hypot(m.hookX-psx,m.hookY-psy)<PR+10){
+      // CAUGHT!
+      doCatch();
+      m.st='retracting';
+      return;
+    }
+
+    if(m.ropeLen>=m.maxRope || m.hookY>BASE_Y+20){
+      m.st='retracting';
+    }
+  } else if(m.st==='retracting'){
+    m.ropeLen-=15;
+    m.hookX=m.x+Math.cos(m.hookAng)*m.ropeLen;
+    m.hookY=40+Math.sin(m.hookAng)*m.ropeLen;
+    if(m.ropeLen<=0){
+      m.st='idle'; m.timer=80+Math.floor(Math.random()*60); m.ropeLen=0;
+    }
+  }
+
+  // Check if air shots hit the hook (while extending/retracting)
+  if(m.st==='extending'||m.st==='retracting'){
+    for(let i=airShots.length-1;i>=0;i--){
+      const s=airShots[i];
+      const sx2=s.x-camX;
+      if(Math.hypot(sx2-m.hookX,s.y-m.hookY)<14){
+        // Shot hit the hook! Stun miner
+        airShots.splice(i,1);
+        m.st='stunned'; m.stunTimer=120; m.ropeLen=0;
+        sc+=10;
+        shake=4;
+        pops.push({x:m.hookX+camX,y:m.hookY,t:'💥 击退矿工! +10',col:'#ffd60a',life:55,vy:-1.5});
+        for(let j=0;j<12;j++){const a=Math.random()*6.28;
+          parts.push({x:m.hookX+camX,y:m.hookY,vx:Math.cos(a)*3,vy:Math.sin(a)*3-1,
+            life:20+Math.random()*12,col:'#ffd60a',sz:2+Math.random()*3});}
+        break;
+      }
+    }
+  }
+}
+
+function doCatch(){
+  const m=miner;
+  if(pl.shield){
+    pl.shield=false;
+    pops.push({x:pl.x,y:pl.y-30,t:'🛡️ 护盾挡住了钩子!',col:'#52b788',life:55,vy:-1.5});
+    for(let j=0;j<8;j++){const a=Math.random()*6.28;
+      parts.push({x:pl.x,y:pl.y,vx:Math.cos(a)*3,vy:Math.sin(a)*3-2,life:18,col:'#52b788',sz:3});}
+    shake=3;
+    m.catchCooldown=60;
+  } else {
+    const penalty=8+combo*2;
+    sc-=penalty;
+    combo=0;
+    shake=10;
+    pops.push({x:pl.x,y:pl.y-30,t:`⛏️ 被抓住了! -${penalty}`,col:'#ff4444',life:65,vy:-1.5});
+    pops.push({x:pl.x,y:pl.y-12,t:'连击中断!',col:'rgba(255,100,100,.7)',life:45,vy:-1});
+    for(let j=0;j<15;j++){const a=Math.random()*6.28;
+      parts.push({x:pl.x,y:pl.y,vx:Math.cos(a)*4,vy:Math.sin(a)*3-2,life:25,col:'#ff4444',sz:3+Math.random()*3});}
+    // Knock player slightly
+    pl.vy=Math.min(pl.vy,0)+3;
+    m.catchCooldown=90;
+  }
+}
+
 function update(){
   if(gs!=='play')return;
-  updPlayer();updAirShots();updFloats();updParts();updPops();
+  updPlayer();updMiner();updAirShots();updFloats();updParts();updPops();
   if(shake>0)shake--;
   const tx=pl.x-140;
   camX+=(tx-camX)*.07;
@@ -715,6 +836,111 @@ function drawPlayer(){
     ctx.globalAlpha=.5+Math.sin(Date.now()*.005)*.2;
     ctx.beginPath();ctx.arc(shsx,shsy,PR+5,0,7);ctx.stroke();
     ctx.restore();
+  }
+}
+
+function drawMiner(){
+  if(gs==='menu')return;
+  const m=miner;
+  const isStunned=m.st==='stunned';
+  const isAiming=m.st==='aiming';
+  const t=Date.now()*.003;
+
+  // ---- Rope & Hook ----
+  if(m.st==='extending'||m.st==='retracting'){
+    // Rope
+    ctx.strokeStyle='#8B7355';ctx.lineWidth=2.5;
+    ctx.beginPath();ctx.moveTo(m.x,42);ctx.lineTo(m.hookX,m.hookY);ctx.stroke();
+    // Hook
+    ctx.save();
+    ctx.translate(m.hookX,m.hookY);
+    ctx.rotate(m.hookAng+Math.PI/2);
+    // Hook shape
+    ctx.strokeStyle='#888';ctx.lineWidth=2.5;ctx.lineCap='round';
+    ctx.beginPath();ctx.moveTo(0,-6);ctx.lineTo(0,4);ctx.lineTo(-5,8);ctx.stroke();
+    ctx.beginPath();ctx.moveTo(0,4);ctx.lineTo(5,8);ctx.stroke();
+    // Hook glow
+    ctx.shadowColor='#ff4444';ctx.shadowBlur=8;
+    ctx.fillStyle='#ccc';ctx.beginPath();ctx.arc(0,0,4,0,7);ctx.fill();
+    ctx.restore();
+  } else if(m.st==='idle'||m.st==='aiming'){
+    // Dangling short rope with hook
+    const swLen=20;
+    const swX=m.x+Math.sin(m.hookSwing)*8;
+    const swY=42+swLen;
+    ctx.strokeStyle='#8B7355';ctx.lineWidth=2;
+    ctx.beginPath();ctx.moveTo(m.x,42);ctx.lineTo(swX,swY);ctx.stroke();
+    // Small hook
+    ctx.fillStyle=isAiming?'#ff6b6b':'#aaa';
+    ctx.beginPath();ctx.arc(swX,swY,3,0,7);ctx.fill();
+    // Aiming telegraph: show hook's aim direction, not player position
+    if(isAiming){
+      const aimEndX=m.x+Math.cos(m.hookAng)*300;
+      const aimEndY=40+Math.sin(m.hookAng)*300;
+      ctx.save();ctx.setLineDash([4,4]);
+      ctx.strokeStyle=`rgba(255,80,80,${.3+Math.sin(t*8)*.2})`;ctx.lineWidth=1.5;
+      ctx.beginPath();ctx.moveTo(swX,swY);ctx.lineTo(aimEndX,aimEndY);ctx.stroke();
+      ctx.setLineDash([]);
+      // Warning text above miner
+      ctx.fillStyle=`rgba(255,80,80,${.5+Math.sin(t*10)*.3})`;ctx.font='bold 12px Arial';ctx.textAlign='center';
+      ctx.fillText('⚠️ 钩子来了!',m.x,m.hookAng>Math.PI/2?swY+20:swY-10);
+      ctx.restore();
+    }
+  }
+
+  // ---- Miner body (at top of screen) ----
+  ctx.save();
+  ctx.translate(m.x,22);
+  if(isStunned){
+    // Dizzy wobble
+    ctx.rotate(Math.sin(Date.now()*.01)*.3);
+    ctx.globalAlpha=.5+Math.sin(Date.now()*.008)*.2;
+  }
+
+  // Cart/platform
+  ctx.fillStyle='#6b5030';
+  rRect(-18,8,36,14,3);ctx.fill();
+  ctx.fillStyle='#555';
+  ctx.beginPath();ctx.arc(-14,24,5,0,7);ctx.fill();
+  ctx.beginPath();ctx.arc(14,24,5,0,7);ctx.fill();
+  ctx.fillStyle='#777';
+  ctx.beginPath();ctx.arc(-14,24,2.5,0,7);ctx.fill();
+  ctx.beginPath();ctx.arc(14,24,2.5,0,7);ctx.fill();
+
+  // Body
+  ctx.fillStyle='#c0392b';rRect(-10,-2,20,14,3);ctx.fill();
+  // Head
+  ctx.fillStyle='#fdbcb4';ctx.beginPath();ctx.arc(0,-10,9,0,7);ctx.fill();
+  // Hard hat
+  ctx.fillStyle='#e6a817';
+  ctx.beginPath();ctx.moveTo(-11,-10);ctx.lineTo(11,-10);ctx.lineTo(7,-20);ctx.lineTo(-7,-20);ctx.closePath();ctx.fill();
+  ctx.fillRect(-13,-11,26,3);
+  // Eyes
+  if(isStunned){
+    ctx.fillStyle='#222';ctx.font='bold 7px Arial';ctx.textAlign='center';
+    ctx.fillText('×  ×',0,-9);
+  } else {
+    ctx.fillStyle='#222';
+    ctx.beginPath();ctx.arc(-3,-11,1.5,0,7);ctx.fill();
+    ctx.beginPath();ctx.arc(3,-11,1.5,0,7);ctx.fill();
+    // Angry eyebrows when aiming
+    if(isAiming||m.st==='extending'){
+      ctx.strokeStyle='#222';ctx.lineWidth=1.5;
+      ctx.beginPath();ctx.moveTo(-6,-14);ctx.lineTo(-1,-13);ctx.stroke();
+      ctx.beginPath();ctx.moveTo(6,-14);ctx.lineTo(1,-13);ctx.stroke();
+    }
+  }
+
+  ctx.restore();
+
+  // Stunned stars
+  if(isStunned){
+    for(let i=0;i<3;i++){
+      const sa=t*3+i*2.09;
+      const sx2=m.x+Math.cos(sa)*16, sy2=8+Math.sin(sa)*6;
+      ctx.fillStyle='#ffd60a';ctx.font='10px Arial';ctx.textAlign='center';
+      ctx.fillText('⭐',sx2,sy2);
+    }
   }
 }
 
@@ -1101,7 +1327,7 @@ cv.addEventListener('touchend',e=>{e.preventDefault();if(pressing){pressing=fals
 function draw(){
   ctx.save();
   if(shake>0)ctx.translate((Math.random()-.5)*shake,(Math.random()-.5)*shake);
-  drawBg();drawPlats();drawFloats();drawTrajectory();drawAirShots();drawPlayer();drawAmmoUI();drawChgBar();drawParts();drawPops();drawUI();
+  drawBg();drawPlats();drawFloats();drawMiner();drawTrajectory();drawAirShots();drawPlayer();drawAmmoUI();drawChgBar();drawParts();drawPops();drawUI();
   ctx.restore();
 }
 !function loop(){update();draw();requestAnimationFrame(loop);}();
