@@ -44,7 +44,7 @@ const W=800,H=760;
 
 // ====== CONSTANTS ======
 const COLS=5,ROWS=4;
-const CR=26; // cell bubble radius
+const CR=20; // cell bubble radius
 const SP=60; // cell spacing
 const GX=W/2-(COLS-1)*SP/2;
 const GY=200;
@@ -137,36 +137,41 @@ function bgmStep(){
   if(!bgmRunning||gs!=='play'||!audioCtx)return;
   const danger=slots.length/MAX_SLOTS; // 0 to 1
 
-  // Notes shift from peaceful to tense
-  const peaceful=[262,330,392,523,392,330];
-  const tense=[220,262,330,220,294,220,349,220];
-  const notes=danger>=.7?tense:peaceful;
-  const freq=notes[bgmIdx%notes.length];
-
-  // Volume: louder when dangerous
-  const vol=.03+danger*.06;
-  // Pitch shift up with danger
-  const pitch=freq*(1+danger*.25);
-  // Tone type: sine(calm) → square(tense)
-  const type=danger>=.7?'square':danger>=.4?'triangle':'sine';
-  // Duration: shorter notes when tense
-  const dur=danger>=.5?.15:.25;
-
-  playTone(pitch,dur,type,vol);
-
-  // Add dissonant undertone when very dangerous
-  if(danger>=.6){
-    playTone(pitch*.75,dur*.8,'sawtooth',vol*.3);
+  if(danger<.3){
+    // ===== CALM: soft ambient, only every other beat =====
+    if(bgmIdx%2===0){
+      const calm=[262,330,392,330]; // C E G E gentle loop
+      const freq=calm[Math.floor(bgmIdx/2)%calm.length];
+      playTone(freq,.4,'sine',.02); // very quiet, long sustain
+    }
+    bgmIdx++;
+    bgmInterval=setTimeout(bgmStep,700); // very slow
+  } else if(danger<.55){
+    // ===== MILD: gentle melody =====
+    const mild=[262,294,330,392,440,392,330,294];
+    const freq=mild[bgmIdx%mild.length];
+    playTone(freq,.3,'sine',.03+danger*.02);
+    bgmIdx++;
+    bgmInterval=setTimeout(bgmStep,550);
+  } else if(danger<.75){
+    // ===== TENSE: faster, triangle wave =====
+    const tense=[262,330,392,523,392,330];
+    const freq=tense[bgmIdx%tense.length]*(1+danger*.15);
+    playTone(freq,.2,'triangle',.04+danger*.03);
+    if(danger>=.6) playTone(freq*.75,.15,'sawtooth',.02); // dissonant undertone
+    bgmIdx++;
+    bgmInterval=setTimeout(bgmStep,380);
+  } else {
+    // ===== CRITICAL: fast, aggressive =====
+    const crit=[220,262,330,220,294,220,349,220];
+    const freq=crit[bgmIdx%crit.length]*(1+danger*.25);
+    playTone(freq,.12,'square',.06+danger*.04);
+    playTone(freq*.75,.1,'sawtooth',.03);
+    // Heartbeat bass
+    if(bgmIdx%2===0) playTone(80,.15,'sine',.08);
+    bgmIdx++;
+    bgmInterval=setTimeout(bgmStep,Math.max(160,280-danger*150));
   }
-  // Heartbeat-like bass at critical levels
-  if(danger>=.8&&bgmIdx%2===0){
-    playTone(80,.15,'sine',vol*.8);
-  }
-
-  bgmIdx++;
-  // Tempo: 500ms(calm) → 180ms(critical)
-  const tempo=Math.max(180,500-danger*350);
-  bgmInterval=setTimeout(bgmStep,tempo);
 }
 function stopBgm(){bgmRunning=false;if(bgmInterval){clearTimeout(bgmInterval);bgmInterval=null;}}
 
@@ -252,7 +257,7 @@ function roll(){cur=nxt;nxt=pickColor();}
 
 // ====== SHOOTING ======
 function shoot(){
-  if(bul||gs!=='play'||matchAnim||slots.length>=MAX_SLOTS)return;
+  if(bul||gs!=='play'||matchAnim)return;
   const dx=mx-W/2, dy=my-CANNON_Y;
   const a=Math.atan2(dy,dx);
   // Only allow shooting upward
@@ -390,12 +395,19 @@ function doHit(r,c,top,bulCol){
     // ===== DIFFERENT COLOR: both go to slot! =====
     combo=0;
     grid[r][c].types[top.l]=-1;mLeft--;
+    // Put both into slot first
     slots.push(top.t);
     slots.push(bulCol);
     sfxSlotAdd();if(slots.length>=5)sfxDanger();
     pops.push({x:p.x,y:p.y,t:'→ 进槽×2!',col:'rgba(255,255,255,.6)',life:40,vy:-1});
     for(let j=0;j<6;j++){const a=Math.random()*6.28;
       parts.push({x:p.x,y:p.y,vx:Math.cos(a)*2,vy:Math.sin(a)*2,life:15,col:'rgba(255,255,255,.3)',sz:2});}
+    // Check: if slots > MAX_SLOTS → overflow, game over immediately
+    if(slots.length>MAX_SLOTS){
+      doGameOver();
+      return;
+    }
+    // Not overflowed → check for 3-match
     checkSlotMatch();
   }
 }
@@ -404,16 +416,12 @@ function doHit(r,c,top,bulCol){
 
 // ====== SLOTS ======
 function checkSlotMatch(){
-  // Step 1: check if slot is full FIRST → game over immediately
-  if(slots.length>=MAX_SLOTS){
-    setTimeout(()=>{if(gs==='play'&&slots.length>=MAX_SLOTS&&!matchAnim)doGameOver();},500);
-    return;
-  }
-  // Step 2: not full → check if any 3-of-a-kind to eliminate
+  // Check if any 3-of-a-kind → eliminate
   const counts={};
   for(const s of slots)counts[s]=(counts[s]||0)+1;
   let matchType=-1;
   for(const[col,cnt]of Object.entries(counts)){if(cnt>=3){matchType=Number(col);break;}}
+
   if(matchType>=0){
     matchAnim={type:matchType,timer:16};
   } else {
@@ -636,14 +644,14 @@ function drawCannon(){
   ctx.strokeStyle='#777';ctx.lineWidth=4;
   ctx.beginPath();ctx.moveTo(cx,cy);ctx.lineTo(ex,ey);ctx.stroke();
   // Current bubble at barrel tip
-  if(!bul) drawBub(ex,ey,cur,CR*.5,false);
+  if(!bul) drawBub(ex,ey,cur,CR,true);
   // Base
   ctx.fillStyle='#444';ctx.beginPath();ctx.arc(cx,cy,12,0,7);ctx.fill();
   ctx.fillStyle='#555';ctx.beginPath();ctx.arc(cx,cy,6,0,7);ctx.fill();
   // Next bubble preview
   ctx.fillStyle='rgba(255,255,255,.3)';ctx.font='9px Arial';ctx.textAlign='center';
   ctx.fillText('下一个',cx+40,cy-18);
-  drawBub(cx+40,cy-5,nxt,CR*.4,false);
+  drawBub(cx+50,cy-5,nxt,CR*.7,true);
   // Miss counter warning
   if(missCount>0){
     ctx.fillStyle=missCount>=2?'#ff6b6b':'rgba(255,200,100,.6)';
@@ -712,7 +720,7 @@ function drawAimLine(){
 
 function drawBullet(){
   if(!bul)return;
-  drawBub(bul.x,bul.y,bul.col,CR*.6,false);
+  drawBub(bul.x,bul.y,bul.col,CR,true);
   // Trail
   ctx.fillStyle=PAL[bul.col].g;ctx.globalAlpha=.3;
   ctx.beginPath();ctx.arc(bul.x-bul.vx*.5,bul.y-bul.vy*.5,CR*.3,0,7);ctx.fill();
